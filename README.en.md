@@ -41,15 +41,23 @@ WebDesk inherits previous settings if no new settings exist. It leaves custom ic
 | Close the window with **Release the WebView on close** enabled | Release browser processes and retain dsh |
 | Turn that option off | Hide the window and try to suspend the page for a quicker return |
 | Select **休眠界面** | Release the window immediately |
-| Select **重载界面** | Rebuild the window without restarting tasks |
+| Select **休眠界面**, then double-click the tray icon | Rebuild the window without restarting tasks |
 | Allow or reject a supported request in a notification | Wait for a matching acknowledgment. Check the conversation if the result is uncertain |
 | Select **退出** or **断开并退出** | Stop only a backend started by WebDesk. A terminal-owned service stays online |
+
+### Window size and tray visibility
+
+The first main window uses a **16∶9** frame, up to 1280 × 720 at 100% scale. Resize it freely. The main and standalone settings windows remember their own size, position and maximized state. A smaller work area temporarily constrains the window while preserving the preferred rectangle.
+
+Under **Settings → DSH WebDesk → Tray visibility**, choose service status, task counts, pending count, task and approval list, total memory, per-process memory and the plugins menu independently. All seven are visible by default. The tooltip follows the visibility settings. Hiding tasks leaves notifications and shutdown checks active.
+
+The single-column footer always retains release, restart, logs and exit. When a terminal owns the backend the restart action is disabled and exit only disconnects. Double-clicking the tray restores an existing window or creates a new one if it was released.
 
 ### Live tray readings
 
 Hover for the task count, pending prompts and private bytes. Right-click for the session and job counts, plus memory used by the backend, its helpers, WebView2 and the tray. Tasks include running sessions and jobs that are running or stopping. Approvals and questions are shown separately. The backend stays online when idle.
 
-Task events update the counts immediately, with a three-second reconciliation interval. Private bytes are sampled every six seconds, immediately on opening the menu and every two seconds while it stays open. A ≥ prefix indicates a lower bound, including when children of a terminal-owned service cannot be attributed. Private bytes measure committed private memory.
+Task events update the counts immediately, with a three-second reconciliation interval. Private bytes are sampled every six seconds, immediately on opening the menu and every two seconds while it stays open. With only per-process memory enabled, sampling runs while the menu is open. Hiding both memory options stops sampling. A ≥ prefix indicates a lower bound, including when children of a terminal-owned service cannot be attributed. Private bytes measure committed private memory.
 
 Silent start can apply only at login, always, or never. In always-silent mode, double-click the tray icon after startup to show the window. The native menu is in Chinese. The settings page and some notifications follow the DSH language preference. External pages open in the default browser.
 
@@ -57,15 +65,16 @@ WebDesk connects to a local loopback service running the plugin via a Windows na
 
 ### Tray shortcuts
 
-The tray starts with no pinned items and hides the **插件** (Plugins) menu. WebDesk requires no other plugin. Upgrades keep manually pinned pages and discard legacy default switches.
+One **插件** (Plugins) row opens a flyout. Nothing is pinned by default. An upgrade retains manually pinned pages. Re-select any desired switches using DSH's standard settings. No WebDesk-specific integration is required.
 
-1. Open **Settings → DSH WebDesk → Tray shortcuts → Choose a page**. Only this action looks up DSH settings sections (`settings.section`) and tabs (`settings.plugins.tab`) for the picker.
-2. Choose a page to save its ID and label. Right-click the tray, hover over **插件**, then click the page name or gear. The original page opens in its own window. Your workspace stays in place and the DSH settings panel stays closed.
-3. Choose the first shortcut or unpin pages under **Tray shortcuts**. Removing all shortcuts hides the menu. Each page holds up to eight shortcuts.
+1. Hover over **插件** and select **添加插件…** or **管理插件…**. Alternatively, use **Settings → DSH WebDesk → Tray shortcuts → Manage**.
+2. Search by name or ID and select **Pin**. Use the arrows to reorder entries. Removing a pin leaves the plugin running. Hiding the menu keeps all pins.
+3. Click a name or gear in the flyout for a standalone page. The workspace and the DSH settings panel stay closed if they were closed. Save before switching pages. Closing the page releases its WebView2 control.
+4. To add a switch, change **Settings only** to a specific field where supported. Toggle that field in the flyout without loading a WebView. Select **Settings only** again to remove the switch. Each page holds up to eight pins.
 
-The settings window loads WebView2 on demand and releases its control on close. Save changes before switching pages. Generated forms, pages that need the parent settings panel and sections with child slots may be unavailable.
+Supported DSH contributions include independent settings sections, plugin tabs and labeled preferences. Public live forms can also provide top-level booleans and fixed choices when DSH permits form generation. A native switch requires an explicitly selected boolean from a matching namespace. WebDesk never infers a plugin's start or stop command or edits its files directly.
 
-**Allow optional tray switches** defaults to off. Discovery requires explicit permission, then each switch must be selected individually. A pinned page never grants control of a switch with the same ID. Turning the option off unpins switches, keeps pages and leaves external state unchanged.
+Pages requiring their parent container or child slots may be unavailable. Plugins with no supported DSH entry cannot be pinned. An unavailable switch still leaves access to the original settings page.
 
 ### Return to a session
 

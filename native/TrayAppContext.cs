@@ -185,18 +185,18 @@ namespace DshWebDesk
             }
 
             bool hasWin = _mainWindow != null && !_mainWindow.IsDisposed;
-            var items = WebDeskTrayPopup.CreateMenu(hasWin, _isReady, _bridge != null,
-                ShowOrRestoreMainWindow, ReleaseMainWindow, ReloadWindow, RestartDsh, OpenNativeTerminalLog,
+            var items = WebDeskTrayPopup.CreateMenu(hasWin, _bridge != null,
+                ReleaseMainWindow, RestartDsh, OpenNativeTerminalLog,
                 () => { if (ConfirmInterrupt("退出")) ExitApplication(); });
             _activePopup = new WebDeskTrayPopup(items, _settings.ResolveDarkMode());
-            _activePopup.SetTasks(_tasks, OpenTask);
+            _activePopup.SetDisplay(_settings);
             LoadTrayPlugins();
+            _activePopup.SetTasks(_tasks, OpenTask);
             RefreshMetrics();
-            SampleMemory();
-            _metricsTimer.Interval = 2000;
+            ConfigureMetrics(true);
             _activePopup.FormClosed += (s, e) =>
             {
-                if (!_isExiting) _metricsTimer.Interval = 6000;
+                if (!_isExiting) ConfigureMetrics(false);
                 _popupClosedAt = DateTime.UtcNow;
                 if (ReferenceEquals(_activePopup, s)) _activePopup = null;
             };
@@ -311,7 +311,15 @@ namespace DshWebDesk
                             if (dict.Count == 0) return;
                             dict.Remove("profile"); // The running instance owns its profile and notification identity.
                             _settings.ApplyDictionary(dict);
-                            if (dict.ContainsKey("trayPlugins") && _activePopup != null) LoadTrayPlugins();
+                            if (_activePopup != null && !_activePopup.IsDisposed)
+                            {
+                                _activePopup.SetDisplay(_settings);
+                                LoadTrayPlugins();
+                                _activePopup.SetTasks(_tasks, OpenTask);
+                            }
+                            ConfigureMetrics(_activePopup != null);
+                            RefreshServiceStatus();
+                            RefreshMetrics();
                             bool dark = _settings.ResolveDarkMode();
                             if (_mainWindow != null && !_mainWindow.IsDisposed) _mainWindow.ApplyTheme(dark);
                             if (_pluginWindow != null && !_pluginWindow.IsDisposed) _pluginWindow.ApplyTheme(dark);
@@ -482,7 +490,7 @@ namespace DshWebDesk
         private void RefreshServiceStatus()
         {
             if (!_isReady) return;
-            if (WaitingCount > 0)
+            if (_settings.trayShowWaiting && WaitingCount > 0)
             {
                 var label = "待处理 " + WaitingCount + " 项";
                 UpdateStatus(label, label, Color.FromArgb(245, 158, 11));
@@ -995,12 +1003,6 @@ namespace DshWebDesk
             }
         }
 
-        private void ReloadWindow()
-        {
-            ReleaseMainWindow();
-            ShowOrRestoreMainWindow();
-        }
-
         private void RecoverWindow(MainWebWindow window)
         {
             if (_isExiting || !_isReady || window != _mainWindow || window.IsDisposed) return;
@@ -1009,7 +1011,7 @@ namespace DshWebDesk
             if (!reopen) return;
             if ((DateTime.UtcNow - _lastRecovery).TotalSeconds < 30)
             {
-                ShowLocalToast("error", "界面连续异常", "后台服务仍在运行。请从托盘重新加载界面。");
+                ShowLocalToast("error", "界面连续异常", "后台服务仍在运行。请双击托盘图标重新打开。");
                 return;
             }
             _lastRecovery = DateTime.UtcNow;

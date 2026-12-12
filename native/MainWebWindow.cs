@@ -135,8 +135,8 @@ namespace DshWebDesk
         private bool _wasMaximized;
         private Rectangle _savedNormalBounds;
         private Rectangle _lastNormalBounds;
-        private bool _wasZoomed;
-        private bool _restoringFromMax;
+        private bool _restorePending;
+        private bool _restoringNormalSize;
 
         public MainWebWindow(
             Icon icon,
@@ -153,7 +153,7 @@ namespace DshWebDesk
             PluginPageId = pluginPageId;
             _iconFilePath = iconFilePath;
             _userDataDir = userDataDir;
-            _stateFilePath = Path.Combine(userDataDir, "window-state.txt");
+            _stateFilePath = Path.Combine(userDataDir, pluginPageId == null ? "window-state.txt" : "settings-window-state.txt");
             _shouldReleaseOnClose = shouldReleaseOnClose;
             _isDarkMode = isDarkMode;
             _log = log;
@@ -161,47 +161,37 @@ namespace DshWebDesk
             _currentDark = isDarkMode();
             var pal = new NeutralPalette(_currentDark);
 
-            var cursorPt = Cursor.Position;
-            float initDpi = NativeUi.GetDpiScaleForPoint(cursorPt);
-            var targetWa = Screen.FromPoint(cursorPt).WorkingArea;
+            LoadSavedWindowState();
+            var targetWa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            if (!_savedNormalBounds.IsEmpty)
+            {
+                var screen = Screen.FromRectangle(_savedNormalBounds);
+                if (screen.WorkingArea.IntersectsWith(_savedNormalBounds)) targetWa = screen.WorkingArea;
+            }
+            float initDpi = NativeUi.GetDpiScaleForPoint(new Point(targetWa.Left + targetWa.Width / 2, targetWa.Top + targetWa.Height / 2));
 
             int maxAllowedW = Math.Max(320, targetWa.Width - 40);
             int maxAllowedH = Math.Max(240, targetWa.Height - 40);
             int minW = Math.Min(NativeUi.Scale(PluginPageId == null ? 760 : 420, initDpi), maxAllowedW);
             int minH = Math.Min(NativeUi.Scale(PluginPageId == null ? 460 : 340, initDpi), maxAllowedH);
 
-            // Default to a balanced 16:9 windowed landscape rectangle (1280x720 visible DWM bounds at 100% DPI),
-            // leaving comfortable desktop margins and preserving the 16:9 ratio on smaller or high-DPI screens.
-            int maxVisW = Math.Max(320, Math.Min(maxAllowedW, (int)Math.Floor(targetWa.Width * 0.84)));
-            int maxVisH = Math.Max(240, Math.Min(maxAllowedH, (int)Math.Floor(targetWa.Height * 0.84)));
-            int targetVisW = Math.Min(NativeUi.Scale(1280, initDpi), maxVisW);
-            int targetVisH = (int)Math.Round(targetVisW * 9.0 / 16.0);
-            if (targetVisH > maxVisH)
-            {
-                targetVisH = maxVisH;
-                targetVisW = (int)Math.Round(targetVisH * 16.0 / 9.0);
-            }
-            if (PluginPageId != null)
-            {
-                targetVisW = Math.Min(NativeUi.Scale(720, initDpi), maxVisW);
-                targetVisH = Math.Min(NativeUi.Scale(690, initDpi), maxVisH);
-            }
-            Size outerDef = SizeFromClientSize(new Size(Math.Max(1, targetVisW - 2), Math.Max(1, targetVisH - 2)));
-            int defW = Math.Max(minW, Math.Min(outerDef.Width, maxAllowedW));
-            int defH = Math.Max(minH, Math.Min(outerDef.Height, maxAllowedH));
+            int maxVisW = Math.Min(maxAllowedW, (int)Math.Floor(targetWa.Width * 0.84));
+            int maxVisH = Math.Min(maxAllowedH, (int)Math.Floor(targetWa.Height * 0.84));
+            Size visible = PluginPageId == null ? DefaultWindowSize(maxVisW, maxVisH, initDpi)
+                : new Size(Math.Min(NativeUi.Scale(720, initDpi), maxVisW), Math.Min(NativeUi.Scale(690, initDpi), maxVisH));
+            var outer = SizeFromClientSize(new Size(visible.Width - 2, visible.Height - 2));
+            int defW = Math.Min(outer.Width, maxAllowedW), defH = Math.Min(outer.Height, maxAllowedH);
 
             AutoScaleMode = AutoScaleMode.None;
             Text = "DSH WebDesk";
             if (icon != null) Icon = icon;
-            MinimumSize = new Size(minW, minH);
-            WindowState = FormWindowState.Normal;
-            Width = defW;
-            Height = defH;
+            MinimumSize = new Size(Math.Min(minW, defW), Math.Min(minH, defH));
             StartPosition = FormStartPosition.Manual;
-            int initX = targetWa.Left + Math.Max(0, (targetWa.Width - defW) / 2);
-            int initY = Math.Max(targetWa.Top, Math.Min(targetWa.Top + (targetWa.Height - targetVisH) / 2, targetWa.Bottom - defH));
-            Location = new Point(initX, initY);
-            _lastNormalBounds = new Rectangle(Location, new Size(defW, defH));
+            if (_savedNormalBounds.IsEmpty)
+                _savedNormalBounds = new Rectangle(targetWa.Left + (targetWa.Width - defW) / 2,
+                    targetWa.Top + (targetWa.Height - defH) / 2, defW, defH);
+            _lastNormalBounds = FitToScreen(_savedNormalBounds, targetWa, MinimumSize);
+            Bounds = _lastNormalBounds;
             Padding = Padding.Empty;
             BackColor = pal.Canvas;
 
@@ -245,7 +235,7 @@ namespace DshWebDesk
             Controls.Add(_splash);
             Controls.Add(_titleBar);
 
-            if (PluginPageId == null) LoadSavedWindowState();
+            if (_wasMaximized) WindowState = FormWindowState.Maximized;
             _titleBar.SetMaximized(WindowState == FormWindowState.Maximized);
         }
 
@@ -261,7 +251,7 @@ namespace DshWebDesk
 
         protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
         {
-            if (_restoringFromMax && _lastNormalBounds.Width >= MinimumSize.Width && _lastNormalBounds.Height >= MinimumSize.Height)
+            if (_restoringNormalSize && _lastNormalBounds.Width >= MinimumSize.Width && _lastNormalBounds.Height >= MinimumSize.Height)
             {
                 width = _lastNormalBounds.Width;
                 height = _lastNormalBounds.Height;
@@ -473,27 +463,31 @@ namespace DshWebDesk
 
             if (m.Msg == WM_WINDOWPOSCHANGED && IsHandleCreated && Visible)
             {
+                if (IsIconic(Handle))
+                {
+                    _restorePending = true;
+                    base.WndProc(ref m);
+                    return;
+                }
                 if (NativeUi.IsZoomed(Handle))
                 {
-                    _wasZoomed = true;
+                    _wasMaximized = true;
+                    _restorePending = true;
                     base.WndProc(ref m);
                     return;
                 }
-                if (!IsIconic(Handle))
+                // WinForms adds a caption-height correction when restoring a custom frame.
+                _wasMaximized = false;
+                if (_restorePending)
                 {
-                    if (_wasZoomed)
-                    {
-                        _wasZoomed = false;
-                        _restoringFromMax = true;
-                        try { base.WndProc(ref m); }
-                        finally { _restoringFromMax = false; }
-                        SnapshotNormalBounds();
-                        return;
-                    }
-                    base.WndProc(ref m);
-                    SnapshotNormalBounds();
-                    return;
+                    _restorePending = false;
+                    _restoringNormalSize = true;
+                    try { base.WndProc(ref m); }
+                    finally { _restoringNormalSize = false; }
                 }
+                else base.WndProc(ref m);
+                SnapshotNormalBounds();
+                return;
             }
 
             base.WndProc(ref m);
@@ -584,8 +578,6 @@ namespace DshWebDesk
 
             if (WindowState == FormWindowState.Minimized)
                 WindowState = _wasMaximized ? FormWindowState.Maximized : FormWindowState.Normal;
-            else if (_wasMaximized && WindowState != FormWindowState.Maximized)
-                WindowState = FormWindowState.Maximized;
 
             Activate();
             NativeUi.SetForegroundWindow(Handle);
@@ -730,19 +722,35 @@ namespace DshWebDesk
             catch (Exception ex) { if (!IsDisposed) _log("[WARN] 暂停隐藏界面失败: " + ex.Message); }
         }
 
-        private void CaptureWindowState()
+        // Apply the aspect ratio only to the initial visible frame. Use physical
+        // pixels for persisted user sizes, independent of the next launch's DPI.
+        internal static Size DefaultWindowSize(int width, int height, float dpi)
         {
-            if (WindowState == FormWindowState.Maximized)
+            int w = Math.Min(NativeUi.Scale(1280, dpi), Math.Min(width, (int)Math.Floor(height * 16.0 / 9)));
+            return new Size(w, (int)Math.Round(w * 9.0 / 16));
+        }
+
+        internal static Rectangle FitToScreen(Rectangle preferred, Rectangle work, Size minimum)
+        {
+            int width = Math.Min(work.Width, Math.Max(minimum.Width, preferred.Width));
+            int height = Math.Min(work.Height, Math.Max(minimum.Height, preferred.Height));
+            int x = Math.Max(work.Left, Math.Min(preferred.X, work.Right - width));
+            int y = Math.Max(work.Top, Math.Min(preferred.Y, work.Bottom - height));
+            return new Rectangle(x, y, width, height);
+        }
+
+        private void CaptureWindowState(bool userResize = false)
+        {
+            // Maximizing, hiding, minimizing and temporary screen constraints must
+            // never replace the user's preferred normal rectangle with a transient one.
+            if (WindowState != FormWindowState.Minimized)
+                _wasMaximized = WindowState == FormWindowState.Maximized;
+            if (userResize && WindowState == FormWindowState.Normal && !NativeUi.IsZoomed(Handle) && !IsIconic(Handle))
             {
-                _wasMaximized = true;
-                _savedNormalBounds = RestoreBounds;
+                SnapshotNormalBounds();
+                _savedNormalBounds = _lastNormalBounds;
             }
-            else if (WindowState == FormWindowState.Normal)
-            {
-                _wasMaximized = false;
-                _savedNormalBounds = Bounds;
-            }
-            if (PluginPageId == null) SaveWindowStateToDisk();
+            SaveWindowStateToDisk();
         }
 
         private void LoadSavedWindowState()
@@ -751,77 +759,36 @@ namespace DshWebDesk
             {
                 if (!File.Exists(_stateFilePath)) return;
                 var parts = File.ReadAllText(_stateFilePath, Encoding.UTF8).Trim().Split(',');
-                if (parts.Length < 5) return;
-
-                int x = int.Parse(parts[0]);
-                int y = int.Parse(parts[1]);
-                int w = int.Parse(parts[2]);
-                int h = int.Parse(parts[3]);
-                bool maximized = bool.Parse(parts[4]);
-
-                if (w >= MinimumSize.Width && h >= MinimumSize.Height)
-                {
-                    var rect = new Rectangle(x, y, w, h);
-                    Rectangle clamped;
-                    if (TryClampRectToWorkingArea(rect, MinimumSize, out clamped))
-                    {
-                        StartPosition = FormStartPosition.Manual;
-                        Bounds = clamped;
-                        _savedNormalBounds = clamped;
-                        _lastNormalBounds = clamped;
-                    }
-                }
-
-                _wasMaximized = maximized;
-                if (_wasMaximized) WindowState = FormWindowState.Maximized;
+                if (parts.Length != 5) return;
+                int x = int.Parse(parts[0]), y = int.Parse(parts[1]);
+                int w = int.Parse(parts[2]), h = int.Parse(parts[3]);
+                if (w < 320 || h < 240 || w > 65536 || h > 65536 ||
+                    Math.Abs((long)x) > 1000000 || Math.Abs((long)y) > 1000000) return;
+                _wasMaximized = bool.Parse(parts[4]);
+                _savedNormalBounds = new Rectangle(x, y, w, h);
             }
             catch { }
         }
 
-        private static bool TryClampRectToWorkingArea(Rectangle rect, Size minSize, out Rectangle clamped)
-        {
-            clamped = Rectangle.Empty;
-            Screen bestScreen = null;
-            int bestArea = 0;
-            foreach (var screen in Screen.AllScreens)
-            {
-                var inter = Rectangle.Intersect(screen.WorkingArea, rect);
-                int area = inter.Width * inter.Height;
-                if (inter.Width >= 200 && inter.Height >= 150 && area > bestArea)
-                {
-                    bestArea = area;
-                    bestScreen = screen;
-                }
-            }
-            if (bestScreen == null) return false;
-
-            var wa = bestScreen.WorkingArea;
-            int w = Math.Min(rect.Width, wa.Width);
-            int h = Math.Min(rect.Height, wa.Height);
-            if (w < Math.Min(minSize.Width, wa.Width) || h < Math.Min(minSize.Height, wa.Height))
-            {
-                w = Math.Max(w, Math.Min(minSize.Width, wa.Width));
-                h = Math.Max(h, Math.Min(minSize.Height, wa.Height));
-            }
-            int x = Math.Max(wa.Left, Math.Min(rect.Left, wa.Right - w));
-            int y = Math.Max(wa.Top, Math.Min(rect.Top, wa.Bottom - h));
-            clamped = new Rectangle(x, y, w, h);
-            return true;
-        }
-
         private void SaveWindowStateToDisk()
         {
+            var temp = _stateFilePath + ".tmp";
             try
             {
-                if (_savedNormalBounds.Width < MinimumSize.Width || _savedNormalBounds.Height < MinimumSize.Height) return;
                 Directory.CreateDirectory(_userDataDir);
                 var data = string.Format("{0},{1},{2},{3},{4}",
                     _savedNormalBounds.X, _savedNormalBounds.Y,
                     _savedNormalBounds.Width, _savedNormalBounds.Height,
                     _wasMaximized);
-                File.WriteAllText(_stateFilePath, data, Encoding.UTF8);
+                File.WriteAllText(temp, data, Encoding.UTF8);
+                if (File.Exists(_stateFilePath)) File.Replace(temp, _stateFilePath, null);
+                else File.Move(temp, _stateFilePath);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _log("[WARN] 无法保存窗口位置: " + ex.Message);
+                try { File.Delete(temp); } catch { }
+            }
         }
 
         public void ForceClose()
@@ -833,14 +800,14 @@ namespace DshWebDesk
         protected override void OnResizeEnd(EventArgs e)
         {
             base.OnResizeEnd(e);
-            if (Visible && WindowState == FormWindowState.Normal) CaptureWindowState();
+            if (Visible && WindowState == FormWindowState.Normal) CaptureWindowState(true);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            if (Visible) CaptureWindowState();
             if (e.CloseReason == CloseReason.UserClosing)
             {
-                if (Visible) CaptureWindowState();
                 if (!_allowClose && !_shouldReleaseOnClose())
                 {
                     e.Cancel = true;

@@ -24,13 +24,13 @@ namespace DshWebDesk
             foreach (bool dark in new[] { false, true })
             {
                 string suffix = dark ? "dark" : "light";
-                var items = WebDeskTrayPopup.CreateMenu(true, true, false, null, null, null, null, null, null);
+                var items = WebDeskTrayPopup.CreateMenu(true, false, null, null, null, null);
                 using (var popup = new WebDeskTrayPopup(items, dark, 1.0f))
                 {
                     popup.SetPlugins(new[] {
-                        new TrayPluginRow("example-a", "示例插件 A", true) { Enabled = false },
-                        new TrayPluginRow("example-b", "示例插件 B", true) { Enabled = true }
-                    }, row => {}, id => {});
+                        new TrayPluginRow("section:example-a", "示例插件 A", "enabled") { Enabled = false, FieldLabel = "启用" },
+                        new TrayPluginRow("tab:example-b", "示例插件 B")
+                    }, row => {}, id => {}, manage: () => {});
                     // A bottom-right tray normally opens the plugin menu on the left.
                     popup.Location = new Point(500, 0);
                     var work = new Rectangle(0, 0, popup.Right, popup.Height);

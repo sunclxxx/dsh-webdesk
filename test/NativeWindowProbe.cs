@@ -80,6 +80,94 @@ namespace DshWebDesk
             }
         }
 
+        private static void CheckDisplayOptions()
+        {
+            var rows = new List<TrayTaskRow> { new TrayTaskRow { Title = "task", SessionId = "fixture" } };
+            for (int mask = 0; mask < 128; mask++)
+            {
+                var config = new TraySettings();
+                var patch = new Dictionary<string, object>();
+                var keys = new[] { "Status", "Tasks", "Waiting", "List", "Memory", "Processes", "Plugins" };
+                for (int bit = 0; bit < keys.Length; bit++) patch["trayShow" + keys[bit]] = (mask & (1 << bit)) != 0;
+                config.ApplyDictionary(patch);
+                var menu = WebDeskTrayPopup.CreateMenu(true, false, null, null, null, null);
+                using (var popup = new WebDeskTrayPopup(menu, false, 1f))
+                {
+                    popup.SetDisplay(config);
+                    popup.SetTasks(rows, r => {});
+                    if (config.trayShowPlugins) popup.SetPlugins(new TrayPluginRow[0], r => {}, id => {}, manage: () => {});
+                    popup.UpdateMetrics("Live", "Window", System.Drawing.Color.Green, "2", 1, new MemorySample(), false, 1, 1);
+                    Check(menu.Skip(menu.Count - 4).Select(i => i.IconKind).SequenceEqual(new[] { "hibernate", "restart", "log", "exit" }),
+                        "Missing permanent actions");
+                    Check(!menu.Any(i => i.IconKind == "window" || i.IconKind == "reload"), "Unexpected action");
+                    Check(menu.Any(i => i.IsTask) == config.trayShowList && menu.Any(i => i.IconKind == "plugins") == config.trayShowPlugins,
+                        "List visibility mismatch");
+                    Check(popup.AccessibleName.Contains("Live") == config.trayShowStatus &&
+                        popup.AccessibleName.Contains("内存") == config.trayShowMemory &&
+                        popup.AccessibleName.Contains("会话") == config.trayShowTasks &&
+                        popup.AccessibleName.Contains("待处理") == config.trayShowWaiting &&
+                        popup.AccessibleName.Contains("子进程") == config.trayShowProcesses, "Hidden metric remained");
+                    if (mask == 0) Check(menu.Count == 4 && popup.Height == 112, "Empty area above footer");
+                    Check(menu.All(i => popup.ClientRectangle.Contains(i.Bounds)) &&
+                        menu.Sum(i => i.Bounds.Height) + 8 == popup.Height, "Unbalanced menu layout");
+                }
+            }
+            Console.WriteLine("Verified all 128 tray display combinations");
+        }
+
+        private static void CheckPlacement(string dataDir)
+        {
+            var dir = Path.Combine(dataDir, "placement");
+            var work = Screen.PrimaryScreen.WorkingArea;
+            var size = MainWebWindow.DefaultWindowSize(1920, 1080, 1f);
+            Check(size.Width == 1280 && size.Height == 720, "First launch size");
+            var small = MainWebWindow.DefaultWindowSize(1000, 466, 2f);
+            Check(small.Height <= 466 && Math.Abs(small.Width - small.Height * 16.0 / 9) < 1, "Aspect ratio");
+            Func<string, MainWebWindow> create = page => new MainWebWindow(null, null, null, dir, () => true, () => false,
+                Console.Error.WriteLine, pluginPageId: page) { ShowInTaskbar = false, Opacity = 0 };
+            System.Drawing.Rectangle preferred;
+            var resize = typeof(MainWebWindow).GetMethod("OnResizeEnd", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic);
+            using (var window = create(null))
+            {
+                window.Show();
+                window.Bounds = new System.Drawing.Rectangle(work.X + 10, work.Y + 10,
+                    Math.Min(work.Width - 30, window.MinimumSize.Width + 37), Math.Min(work.Height - 30, window.MinimumSize.Height + 51));
+                resize.Invoke(window, new object[] { EventArgs.Empty });
+                preferred = window.Bounds;
+                window.WindowState = FormWindowState.Maximized;
+                window.WindowState = FormWindowState.Minimized;
+                window.ForceClose();
+            }
+            using (var settings = create("webdesk:manage"))
+            {
+                settings.Show();
+                resize.Invoke(settings, new object[] { EventArgs.Empty });
+                settings.ForceClose();
+            }
+            for (int i = 0; i < 3; i++)
+            using (var window = create(null))
+            {
+                window.Show();
+                if (i == 0) Check(window.WindowState == FormWindowState.Maximized, "Lost maximized state");
+                window.WindowState = FormWindowState.Normal;
+                Check(window.Bounds == preferred, "Restored size drift " + window.Bounds + " vs " + preferred);
+                window.WindowState = FormWindowState.Minimized;
+                window.RestoreAndFocus();
+                Check(window.Bounds == preferred && window.WindowState == FormWindowState.Normal, "Wrong state after restore " + window.WindowState + " " + window.Bounds + " vs " + preferred);
+                window.ForceClose();
+            }
+            File.WriteAllText(Path.Combine(dir, "window-state.txt"), "-90000,-90000,15000,10000,False");
+            using (var window = create(null))
+            {
+                window.Show();
+                Check(Screen.FromControl(window).WorkingArea.Contains(window.Bounds), "Offscreen window");
+                window.ForceClose();
+            }
+            Check(File.ReadAllText(Path.Combine(dir, "window-state.txt")).Contains("15000,10000"), "Screen clamp overwrote preferences");
+            Console.WriteLine("Verified window placement across maximize, minimize, restore and relaunch");
+        }
+
         private static async Task CheckTrayControls()
         {
             var config = new TraySettings();
@@ -90,24 +178,22 @@ namespace DshWebDesk
                     new Dictionary<string, object> { { "page", "section:fixture-b" }, { "label", "Pinned page" } } } }
             });
             Check(config.trayPlugins.SequenceEqual(new[] { "section:fixture-b" }) &&
-                config.TrayControlLabels.Count == 0, "Page became a switch without permission");
+                config.TrayFields.Count == 0, "Page became a switch without permission");
             config.ApplyDictionary(new Dictionary<string, object> {
-                { "allowTraySwitches", true },
                 { "trayPlugins", new object[] {
-                    new Dictionary<string, object> { { "id", "fixture-b" }, { "label", "Tool B" },
-                        { "glyph", new object[] { new object[] { -3, -3, 3, 3 } } } },
-                    new Dictionary<string, object> { { "id", "fixture-b" } }, "other",
-                    new Dictionary<string, object> { { "id", "fixture-a" }, { "label", "Tool A" } }
+                    new Dictionary<string, object> { { "page", "section:fixture-b" }, { "label", "Tool B" }, { "field", "active" } },
+                    new Dictionary<string, object> { { "page", "section:fixture-b" } }, "other",
+                    new Dictionary<string, object> { { "page", "form:fixture-a" }, { "label", "Tool A" }, { "field", "visible" } }
                 } }
             });
-            Check(config.TrayGlyphs["fixture-b"][0][0] == -3 && config.TrayControlLabels["fixture-b"] == "Tool B", "Control metadata lost");
-            Check(config.trayPlugins.SequenceEqual(new[] { "fixture-b", "fixture-a" }), "Incorrect pin order");
+            Check(config.TrayFields["section:fixture-b"] == "active" && config.TrayPageLabels["section:fixture-b"] == "Tool B", "Field metadata lost");
+            Check(config.trayPlugins.SequenceEqual(new[] { "section:fixture-b", "form:fixture-a" }), "Incorrect pin order");
             foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f })
             {
-                var items = WebDeskTrayPopup.CreateMenu(false, true, true, null, null, null, null, null, null);
+                var items = WebDeskTrayPopup.CreateMenu(false, true, null, null, null, null);
                 using (var popup = new WebDeskTrayPopup(items, false, scale))
                 {
-                    var rows = config.trayPlugins.Select(id => new TrayPluginRow(id, config.TrayControlLabels[id], true) { Enabled = true }).ToArray();
+                    var rows = config.trayPlugins.Select(id => new TrayPluginRow(id, config.TrayPageLabels[id], config.TrayFields[id]) { Enabled = true }).ToArray();
                     int emptyHeight = popup.Height;
                     string changed = "", opened = "";
                     int reads = 0;
@@ -115,11 +201,11 @@ namespace DshWebDesk
                     int onePluginHeight = popup.Height;
                     popup.SetPlugins(new TrayPluginRow[0], row => {}, id => {});
                     Check(popup.Height == emptyHeight && !items.Any(i => i.IconKind == "plugins"), "Hidden plugins left a gap");
-                    popup.SetPlugins(rows, row => changed = row.Id, id => opened = id, () => reads++);
+                    popup.SetPlugins(rows, row => changed = row.Id, id => opened = id, row => reads++);
                     var entry = items.Single(i => i.IconKind == "plugins");
                     var actions = items.Where(i => i.Kind == "action").ToArray();
-                    Check(actions.Length == 7 && actions.All(i => i.Plugin == null && i.Bounds.Width == popup.Width) &&
-                        actions.Select(i => i.Bounds.Y).Distinct().Count() == 7, "Expected one plugin entry and six full rows");
+                    Check(actions.Length == 5 && actions.All(i => i.Plugin == null && i.Bounds.Width == popup.Width) &&
+                        actions.Select(i => i.Bounds.Y).Distinct().Count() == 5, "Expected one plugin entry and four full rows");
                     Check(popup.Height == onePluginHeight && popup.PluginMenu == null && reads == 0, "Eager plugin menu");
                     int idleHeight = popup.Height;
                     popup.SetTasks(new List<TrayTaskRow> { new TrayTaskRow { SessionId = "test" } }, row => { });
@@ -145,7 +231,7 @@ namespace DshWebDesk
                     hover(popup, entry.Bounds.Top + 8);
                     await Until(() => popup.PluginMenu != null, "Hover failed to open plugin menu");
                     var menu = popup.PluginMenu;
-                    Check(reads == 1 && menu.Items.Count() == 4 && popup.Height == idleHeight, "Bad plugin menu layout");
+                    Check(reads == 2 && menu.Items.Count() == 6 && popup.Height == idleHeight, "Bad plugin menu layout");
                     var screen = new System.Drawing.Rectangle(-1920, -100, 1920, 1080);
                     popup.Location = new System.Drawing.Point(screen.Right - popup.Width - 5, screen.Bottom - popup.Height);
                     popup.PositionPlugins(screen);
@@ -161,7 +247,7 @@ namespace DshWebDesk
                         await Task.Delay(60);
                         hover(menu, 8);
                         await Task.Delay(340);
-                        Check(popup.PluginMenu == menu && reads == 1, "Flyout closed during pointer transfer");
+                        Check(popup.PluginMenu == menu && reads == 2, "Flyout closed during pointer transfer");
                         leave.Invoke(menu, new object[] { EventArgs.Empty });
                         await Until(() => popup.PluginMenu == null, "Pointer leave kept the flyout open");
                         Check(menu.IsDisposed && !popup.IsDisposed, "Dismissal leaked a window or closed the root");
@@ -172,7 +258,7 @@ namespace DshWebDesk
                         Check(popup.PluginMenu == null && !popup.IsDisposed, "Escape did not return to the root");
                         key(Keys.Enter);
                         menu = popup.PluginMenu;
-                        Check(menu != null && reads == 3, "Reopening did not refresh plugins");
+                        Check(menu != null && reads == 6, "Reopening did not refresh plugins");
                     }
                     foreach (var item in menu.Items)
                         Check(menu.ClientRectangle.Contains(item.Bounds) &&
@@ -180,19 +266,18 @@ namespace DshWebDesk
                     var gear = menu.Items.First(i => i.Gear);
                     Action<int> click = x => mouse.Invoke(menu, new object[] {
                         new MouseEventArgs(MouseButtons.Left, 1, x, gear.Bounds.Top + gear.Bounds.Height / 2, 0) });
-                    rows[0].Missing = true;
                     rows[0].Enabled = null;
-                    click(gear.Bounds.Left);
+                    Check(gear.CanClick, "A missing switch blocked the settings page");
                     click(gear.Bounds.Left - 1);
                     Check(changed == "" && opened == "", "Missing plugin was actionable");
-                    rows[0].Missing = false;
                     rows[0].Enabled = false;
                     click(gear.Bounds.Left - 1);
-                    Check(changed == "fixture-b" && opened == "" && !popup.IsDisposed, "Switch hit the gear");
+                    Check(changed == "section:fixture-b" && opened == "" && !popup.IsDisposed, "Switch hit the gear");
                     hover(menu, gear.Bounds.Top + 3);
+                    key(Keys.Right);
                     key(Keys.Down);
                     key(Keys.Space);
-                    Check(changed == "fixture-a" && opened == "", "Down did not reach the next plugin");
+                    Check(changed == "form:fixture-a" && opened == "", "Down did not reach the next plugin");
                     changed = "";
                     if (scale == 1f)
                     {
@@ -201,7 +286,7 @@ namespace DshWebDesk
                         key(Keys.Enter);
                     }
                     else click(gear.Bounds.Left);
-                    Check(opened == "fixture-b" && changed == "", "Gear toggled the switch");
+                    Check(opened == "section:fixture-b" && changed == "", "Gear toggled the switch");
                     Check(menu.IsDisposed && popup.IsDisposed, "Gear did not close both menus");
                 }
             }
@@ -209,12 +294,12 @@ namespace DshWebDesk
             config.ApplyDictionary(new Dictionary<string, object> {
                 { "trayPlugins", new object[] { pin, pin, new Dictionary<string, object> { { "page", "https://example.org" } } } }
             });
-            Check(config.TrayGlyphs.Count == 0 && config.TrayControlLabels.Count == 0, "Stale controls after unpinning");
+            Check(config.TrayFields.Count == 0, "Stale controls after unpinning");
             Check(config.trayPlugins.SequenceEqual(new[] { "tab:foo" }) &&
                 config.TrayPageLabels["tab:foo"] == "My plugin", "Invalid page pin");
             var many = Enumerable.Range(1, 9).Select(i => new TrayPluginRow("tab:" + i, "Plugin " + i));
             using (var popup = new WebDeskTrayPopup(
-                WebDeskTrayPopup.CreateMenu(true, true, false, null, null, null, null, null, null), true, 1f))
+                WebDeskTrayPopup.CreateMenu(true, false, null, null, null, null), true, 1f))
             {
                 string opened = "";
                 popup.SetPlugins(many, row => { throw new Exception("Unexpected switch"); }, id => opened = id);
@@ -232,14 +317,14 @@ namespace DshWebDesk
                 Check(opened == "tab:9", "Page gear did not open the plugin");
             }
             // Exercise actual owned HWNDs with no visible windows or cursor movement.
-            var main = WebDeskTrayPopup.CreateMenu(true, true, false, null, null, null, null, null, null);
+            var main = WebDeskTrayPopup.CreateMenu(true, false, null, null, null, null);
             using (var popup = new WebDeskTrayPopup(main, true, 1f))
             {
                 popup.Opacity = 0;
                 var work = Screen.PrimaryScreen.WorkingArea;
                 popup.Location = new System.Drawing.Point(work.Left + 20, work.Top + 90);
-                popup.SetPlugins(new[] { new TrayPluginRow("fixture-b", "Tool B", true) { Enabled = true } },
-                    row => {}, id => {}, () => popup.PluginMenu.Opacity = 0);
+                popup.SetPlugins(new[] { new TrayPluginRow("section:fixture-b", "Tool B", "active") { Enabled = true } },
+                    row => {}, id => {}, row => popup.PluginMenu.Opacity = 0);
                 popup.Show();
                 popup.OpenPlugins(false);
                 var menu = popup.PluginMenu;
@@ -270,16 +355,40 @@ namespace DshWebDesk
                 var view = window.Controls.OfType<WebView2>().Single();
                 var core = view.CoreWebView2;
                 bool opened = false;
-                for (int i = 0; i < 60 && !opened; i++)
+                bool manager = id == "webdesk:manage", form = id.StartsWith("form:");
+                string probe = manager ? "document.querySelector('input[type=search]') && document.body.innerText.includes('fixture-form')" :
+                    form ? "document.querySelector('button[role=switch]')" : "document.getElementById('test-" + id + "')";
+                for (int i = 0; i < 65 && !opened; i++)
                 {
                     opened = view.Visible && await core.ExecuteScriptAsync(
-                        "!!document.getElementById('test-" + id + "') && !document.querySelector('[data-slot=sidebar],[data-slot=main],[data-modal=settings]')") == "true";
+                        "!!(" + probe + ") && !document.querySelector('[data-slot=sidebar],[data-slot=main],[data-modal=settings]')") == "true";
                     if (!opened) await Task.Delay(125);
                 }
                 Check(opened, "Missing standalone plugin page " + id);
                 Console.WriteLine("Opened standalone plugin " + id);
                 var pids = window.BrowserPids();
-                await core.ExecuteScriptAsync("document.getElementById('test-" + id + "').click()");
+                if (form)
+                {
+                    await core.ExecuteScriptAsync("document.querySelector('button[role=switch]').click()");
+                    bool saved = false;
+                    for (int i = 0; i < 35 && !saved; i++)
+                    {
+                        await Task.Delay(100);
+                        saved = await core.ExecuteScriptAsync("!!document.querySelector('[role=switch][aria-checked=true]')") == "true";
+                    }
+                    Check(saved, "Form switch failed to update through the DSH form");
+                    await core.ExecuteScriptAsync("(() => { const select = document.querySelector('select'); select.value = '1'; " +
+                        "select.dispatchEvent(new Event('change', { bubbles: true })); })()");
+                    bool selected = false;
+                    for (int i = 0; i < 35 && !selected; i++)
+                    {
+                        await Task.Delay(100);
+                        selected = await core.ExecuteScriptAsync("document.querySelector('select')?.value === '1' && !document.querySelector('select').disabled") == "true";
+                    }
+                    Check(selected, "Form choice failed to update through the DSH form");
+                }
+                if (manager || form) window.ForceClose();
+                else await core.ExecuteScriptAsync("document.getElementById('test-" + id + "').click()");
                 await Until(() => window.IsDisposed && (shared || pids.All(HasExited)), "Settings browser was not released");
             }
         }
@@ -330,7 +439,7 @@ namespace DshWebDesk
 
             if (!fixture && Path.GetFileName(dataDir) == "real-user-data")
             {
-                foreach (string id in new[] { "fixture-a", "fixture-b", "section:fixture-third" })
+                foreach (string id in new[] { "section:fixture-a", "section:fixture-b", "section:fixture-third", "item:fixture-item", "webdesk:manage", "form:fixture-form" })
                     await CheckPluginWindow(dataDir, service, id);
             }
             string target = service.AbsoluteUri;
@@ -430,6 +539,8 @@ namespace DshWebDesk
                     try
                     {
                         var service = new Uri(Environment.GetEnvironmentVariable("DSH_WEBDESK_PROBE_URL"));
+                        CheckDisplayOptions();
+                        CheckPlacement(args[0]);
                         await CheckTrayControls();
                         await Exercise(args[0], service, args.Length == 1);
                         result = 0;

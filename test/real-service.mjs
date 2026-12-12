@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -33,6 +34,22 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
     dependencies: { "dsh-webdesk": JSON.parse(fs.readFileSync(path.join(pkg, "package.json"), "utf8")).version },
     dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-webdesk"] } }
   }));
+  // Disposable DSH entries declare ordinary live settings, with no tray-specific code.
+  const schema = createRequire(cli).resolve("@deepseek-ai/schemastery");
+  for (const name of ["fixture-a", "fixture-b", "fixture-form"]) {
+    const folder = path.join(profile, "node_modules", name);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name, version: "1.0.0", main: "index.cjs" }));
+    fs.writeFileSync(path.join(folder, "index.cjs"), `
+      const z = require(${JSON.stringify(schema)});
+      exports.Config = z.object({
+        active: z.boolean().default(${name === "fixture-b"}).volatile(),
+        mode: z.union(["simple", "detail"]).default("simple").volatile()
+      });
+      exports.apply = () => {};
+    `);
+    fs.appendFileSync(path.join(pkg, "cordis.patch.yml"), `\n    - id: ${name}\n      name: '${name}'\n`);
+  }
   const client = path.join(pkg, "lib", "client.js");
   const select = "wctx.uiWorkspace.openSession(data.id);";
   const code = fs.readFileSync(client, "utf8");
@@ -41,10 +58,11 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
   // activating audio, hotkeys or any third-party backend.
   const settings = `
       for (const [name, id, key] of [
-        ["settings.section", "fixture-a", "fixture-a"],
-        ["settings.section", "fixture-b", "fixture-b"],
+        ["settings.section", "fixture-a", "section:fixture-a"],
+        ["settings.section", "fixture-b", "section:fixture-b"],
         ["settings.section", "fixture-third", "section:fixture-third"],
-        ["settings.plugins.tab", "fixture-tab", "tab:fixture-tab"]
+        ["settings.plugins.tab", "fixture-tab", "tab:fixture-tab"],
+        ["settings.general.item", "fixture-item", "item:fixture-item"]
       ]) {
         ctx.slots.inject(name, () => ctx.slots.register(
           { name, id, order: 91, label: () => id, inject: () => ({ pageKey: key }) },
@@ -64,19 +82,7 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
   const hook = 'ctx.inject(["jobs"], jctx => {';
   assert.ok(plugin.includes(hook));
   const readySessions = path.join(home, "test-sessions.txt");
-  // Register inert controls in the isolated Cordis instance.
-  const controls = 'const tray = createTrayControls(ctx);';
-  assert.ok(plugin.includes(controls));
-  const withControls = plugin.replace(controls, controls + `
-    for (const id of ["fixture-a", "fixture-b"]) {
-      let enabled = id === "fixture-b";
-      ctx.on("desktop/tray-controls", register => {
-        if (!launchedByWebDesk) mark(${JSON.stringify(path.join(home, "unexpected-probe"))}, "detected");
-        register({ id, zh: id, en: id, read: () => enabled, set: next => { enabled = next; } });
-      }, { global: true });
-    }
-  `);
-  const withSessions = withControls.replace('  const activeTurns = new Set();', `
+  const withSessions = plugin.replace('  const activeTurns = new Set();', `
     if (!launchedByWebDesk) ctx.inject(["sessionController"], sc => {
       Promise.resolve(sc.get("loader")?.await?.()).then(async () => {
         for (const id of ["webdesk-fixture-1","webdesk-fixture-2"]) {
@@ -143,6 +149,10 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
       return (await res.json()).runtime;
     };
     assert.equal((await state()).canAttach, true);
+    const options = await fetch(origin + "/dsh-webdesk/api/tray-options", { headers: { cookie, origin } });
+    const forms = (await options.json()).forms.filter(row => row.ns.startsWith("fixture-"));
+    assert.equal(forms.length, 3, "Expected DSH live form metadata");
+    assert.ok(forms.every(form => form.fields.length === 2 && form.fields[0].key === "active" && form.fields[1].choices.length === 2));
     assert.equal(JSON.parse(fs.readFileSync(bridge)).pid, server.pid);
     assert.doesNotMatch(fs.readFileSync(bridge, "utf8"), /token=|secret|https?:/);
     tray = spawn(exe, ["--no-open"], opts);
@@ -158,8 +168,7 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
     await until(() => fs.existsSync(readySessions), "No session creation callbacks");
     assert.equal(fs.readFileSync(readySessions, "utf8"), "ready");
     await measure(address);
-    assert.equal(fs.existsSync(path.join(home, "unexpected-probe")), false, "Default profile contacted a switch provider");
-    t.diagnostic("Default profile did not discover any controls or activate plugin switches");
+    t.diagnostic("Verified public DSH form descriptors in a clean profile");
     assert.equal((await state()).attached, false);
     const bytes = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
       "(Get-Process -Id " + server.pid + ").PrivateMemorySize64"], { windowsHide: true, encoding: "utf8" });
@@ -169,7 +178,7 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
     const secondPort = next.address().port;
     await new Promise(resolve => next.close(resolve));
     fs.writeFileSync(path.join(runtime, "settings.json"), JSON.stringify({ port: secondPort, silentStart: "always",
-      notifyEnabled: false, allowTraySwitches: true, trayPlugins: ["fixture-a", "fixture-b"] }));
+      notifyEnabled: false, trayPlugins: ["fixture-a", "fixture-b"].map(id => ({ page: "section:" + id, label: id, field: "active" })) }));
     const previous = log().length;
     tray = spawn(exe, ["--no-open"], opts);
     await until(() => /已就绪|ERROR/.test(log().slice(previous)), "WebDesk did not start its own backend");

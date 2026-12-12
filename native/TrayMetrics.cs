@@ -74,16 +74,23 @@ namespace DshWebDesk
 
         private void StartMetrics()
         {
-            _metricsTimer.Interval = 6000;
             _metricsTimer.Tick += (s, e) => SampleMemory();
-            _metricsTimer.Start();
-            // ServiceReady requests the first sample once we have a service PID.
+            ConfigureMetrics(false);
+        }
+
+        private void ConfigureMetrics(bool popupOpen)
+        {
+            _metricsTimer.Interval = popupOpen ? 2000 : 6000;
+            _metricsTimer.Enabled = _settings.trayShowMemory || (popupOpen && _settings.trayShowProcesses);
+            if (!_metricsTimer.Enabled) _memory = null;
+            else if (_isReady && (popupOpen || _memory == null)) SampleMemory();
         }
 
         // WebView2 must be queried on the UI thread. Process memory reads run off the UI thread.
         private async void SampleMemory()
         {
-            if (_isExiting || _sampling) return;
+            if (_isExiting || _sampling || (!_settings.trayShowMemory &&
+                (!_settings.trayShowProcesses || _activePopup == null))) return;
             _sampling = true;
             int generation = _dshGeneration;
             try
@@ -103,7 +110,7 @@ namespace DshWebDesk
                 }
                 catch (Exception) { /* The browser can be restarting. */ }
                 var result = await Task.Run(() => MemorySample.Read(host, service, job, browser));
-                if (_isExiting || generation != _dshGeneration) return;
+                if (_isExiting || generation != _dshGeneration || !_metricsTimer.Enabled) return;
                 _memory = result;
                 RefreshMetrics();
             }
@@ -169,8 +176,12 @@ namespace DshWebDesk
             if (_isExiting || _trayIcon == null) return;
             var tasks = _hasActivity ? (_activeTurns + _activeJobs).ToString() + (_partialActivity ? "+" : "") : "—";
             var memory = _memory == null ? "…" : ((_memory.Incomplete || _bridge != null) ? "≥" : "") + MemorySample.Format(_memory.Total);
-            var title = WaitingCount > 0 && _isReady ? "运行中" : _statusShort;
-            var tip = string.Format("DSH WebDesk · {0}\n任务 {1} · 待处理 {2} · {3}", title, tasks, WaitingCount, memory);
+            var parts = new List<string>();
+            if (_settings.trayShowTasks) parts.Add("任务 " + tasks);
+            if (_settings.trayShowWaiting) parts.Add("待处理 " + WaitingCount);
+            if (_settings.trayShowMemory) parts.Add(memory);
+            var tip = "DSH WebDesk" + (_settings.trayShowStatus ? " · " + _statusShort : "");
+            if (parts.Count > 0) tip += "\n" + string.Join(" · ", parts);
             if (tip.Length > 63) tip = tip.Substring(0, 63);
             if (_trayIcon.Text != tip) _trayIcon.Text = tip;
             if (_activePopup == null || _activePopup.IsDisposed) return;

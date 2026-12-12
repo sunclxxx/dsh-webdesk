@@ -53,12 +53,13 @@ function createApiHarness({ allowAuth = true, ipcSecret = "sec-test-secret-token
   let authAllowed = allowAuth;
 
   const mockCtx = {
-    emit(name, register) {
-      if (name === "desktop/tray-controls") for (const id of ["fixture-a", "fixture-b"])
-        register({ id, read: () => true, set: () => {} });
-    },
     fiber: {},
-    get: () => ({ name: "web" }),
+    get: name => name === "settings" ? {
+      writable: true,
+      describe: () => [{ ns: "fixture-b", applies: "live", autoGenerate: true, revision: 2,
+        schema: { type: "object", dict: { active: { type: "boolean" } } }, value: { active: true } }],
+      mutate: async () => {}
+    } : { name: "web" },
     on: () => () => true,
     effect(fn) {
       fn();
@@ -138,23 +139,23 @@ describe("HTTP API security, auth, CSRF, and validation", () => {
     const api = createApiHarness();
     const send = (body, headers) => api.invokeRaw("POST", "/tray-plugin", JSON.stringify(body), headers);
     const headers = { "x-dsh-webdesk-secret": "sec-test-secret-token" };
-    const id = "fixture-b";
-    assert.equal((await send({ id })).status, 403);
-    assert.equal((await send({ id }, { "x-dsh-webdesk-secret": "wrong" })).status, 403);
-    for (const body of [{}, { id: "other" }, { id, enabled: 1 }, { id, enabled: null }, { id, url: "/" }])
-      assert.equal((await send(body, headers)).status, 400);
-    assert.equal((await send({ id }, headers)).status, 400);
-    const pin = { page: "section:" + id, label: "Sample" };
+    const request = { id: "section:fixture-b", field: "active", revision: 2 };
+    assert.equal((await send(request)).status, 403);
+    assert.equal((await send(request, { "x-dsh-webdesk-secret": "wrong" })).status, 403);
+    const pin = { page: request.id, label: "Sample" };
     const post = body => api.invokeRaw("POST", "/settings", JSON.stringify(body));
-    await post({ trayPlugins: [pin, id] });
-    assert.equal((await send({ id, enabled: false }, headers)).status, 400);
-    await post({ allowTraySwitches: true });
-    assert.equal((await send({ id, enabled: true }, headers)).status, 400);
-    await post({ trayPlugins: [id] });
-    assert.equal((await send({ id }, headers)).status, 200);
-    const config = await api.invokeRaw("POST", "/settings", JSON.stringify({ trayPlugins: ["fixture-a"] }));
-    assert.equal(config.status, 200);
-    assert.equal((await send({ id, enabled: false }, headers)).status, 400);
+    await post({ trayPlugins: [pin, "fixture-b"] });
+    assert.equal((await send(request, headers)).status, 400);
+    await post({ trayPlugins: [{ ...pin, field: "active" }] });
+    for (const body of [{}, { id: "other" }, { enabled: 1 }, { enabled: null }, { url: "/" },
+      { field: "different" }, { enabled: true, revision: undefined }])
+      assert.equal((await send(Object.keys(body).length ? { ...request, ...body } : {}, headers)).status, 400);
+    assert.equal((await send(request, headers)).status, 200);
+    await post({ trayShowPlugins: false });
+    assert.equal((await send({ ...request, enabled: false }, headers)).status, 400);
+    await post({ trayShowPlugins: true, trayPlugins: [] });
+    assert.equal((await send(request, headers)).status, 400);
+    assert.equal((await createApiHarness({allowAuth:false}).invokeRaw("GET", "/tray-options", "")).status, 403);
   });
 
   it("rejects wrong or empty x-dsh-webdesk-secret on /decision without falling through to fence", async () => {

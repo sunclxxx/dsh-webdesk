@@ -73,13 +73,9 @@ function loadClientModule({
   let loadedModule = null;
   let shouldFailState = failInitialState;
   let mockSettings = {
-    allowTraySwitches: withSwitches,
-    trayPlugins: withSwitches ? ["fixture-a", "fixture-b"] : [],
-    trayControls: [
-      { id: "fixture-a", zh: "示例甲", en: "Tool A" },
-      { id: "fixture-b", zh: "示例乙", en: "Tool B" },
-      { id: "fixture-c", zh: "示例丙", en: "Tool C" }
-    ],
+    trayPlugins: withSwitches ? [
+      { page: "section:fixture-a", label: "示例甲" }, { page: "section:fixture-b", label: "示例乙" }
+    ] : [],
     silentStart: "startup",
     releaseOnClose: true,
     notifyEnabled: true,
@@ -175,6 +171,12 @@ function loadClientModule({
         method: opts.method || "GET",
         body: opts.body ? JSON.parse(opts.body) : undefined
       });
+      if (url.endsWith("/tray-options")) return { ok: true, json: async () => ({
+        ok: true, forms: [
+          { ns: "fixture-b", fields: [{ key: "active", label: "Active" }] },
+          { ns: "fixture-auto", fields: [{ key: "visible", label: "Visible" }] }
+        ]
+      }) };
       if (url.endsWith("/state")) {
         if (shouldFailState) {
           return {
@@ -277,13 +279,13 @@ describe("Client UI contract (lib/client.js)", () => {
     const initial = await env.renderComponent(section);
     assert.equal(lookupCount, 0);
     assert.doesNotMatch(collectText(initial), /示例甲|示例乙/);
-    const [open] = findNodes(initial, n => n.type === "button" && collectText(n) === "选择设置页");
+    const [open] = findNodes(initial, n => n.type === "button" && collectText(n) === "管理插件");
     open.props.onClick();
     const panel = await env.renderComponent(section, { reset: false });
-    const [picker] = findNodes(panel, n => n.props?.["aria-label"] === "添加插件设置页");
-    await picker.props.onChange({ target: { value: "section:fixture-b" } });
+    const [picker] = findNodes(panel, n => n.props?.["aria-label"] === "固定 Panel B");
+    await picker.props.onClick();
     assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [{ page: "section:fixture-b", label: "Panel B" }] });
-    assert.ok(env.fetchCalls.every(call => /^\/dsh-webdesk\/api\/(state|settings|theme)$/.test(call.url)));
+    assert.ok(env.fetchCalls.every(call => /^\/dsh-webdesk\/api\/(state|settings|theme|tray-options)$/.test(call.url)));
   });
 
   it("registers settings.section & icon, uses only .dsh-webdesk-* CSS, reacts to theme/change & locale/change, and preserves system mode", async () => {
@@ -313,7 +315,8 @@ describe("Client UI contract (lib/client.js)", () => {
           return name === "settings.section" ? [
             page("fixture-b", "Tool B"), page("fixture-panel", () => "Example panel"),
             page("dsh-webdesk", "WebDesk"), page("composite", "Composite", { child: {} })
-          ] : [page("third-party", "Third-party tab"), page("all", "All plugins")];
+          ] : name === "settings.plugins.tab" ? [page("third-party", "Third-party tab"), page("all", "All plugins")] :
+            [page("single", "Preference"), page("duplicate", "First"), page("duplicate", "Second")];
         },
         inject(_slotName, fn) {
           fn();
@@ -413,46 +416,49 @@ describe("Client UI contract (lib/client.js)", () => {
     const lastSettingsPost = env.fetchCalls.filter((c) => c.url === "/dsh-webdesk/api/settings").at(-1);
     assert.deepEqual(lastSettingsPost.body, { silentStart: "always" });
 
-    // Customizing the tray changes only visibility and order, never plugin state.
-    const [order] = findNodes(treeZh, n => n.props?.["aria-label"] === "排在首位");
-    assert.equal(findNodes(order, n => n.props?.["data-value"] === "fixture-c").length, 0);
-    const [selectFirst] = findNodes(order, n => n.props?.["data-value"] === "fixture-b");
-    await selectFirst.props.onClick();
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: ["fixture-b", "fixture-a"] });
-    const reordered = await env.renderComponent(pageSlot.component, { reset: false });
-    const [firstSwitch] = findNodes(reordered, n => n.props?.["aria-label"] === "在托盘显示示例甲");
-    assert.equal(firstSwitch.props["aria-checked"], "true");
-    await firstSwitch.props.onClick();
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: ["fixture-b"] });
-    assert.equal(env.fetchCalls.at(-1).url, "/dsh-webdesk/api/settings");
-
-    assert.equal(lookups, 0, "page discovery must wait for a user action");
-    const [openPicker] = findNodes(reordered, n => n.type === "button" && collectText(n) === "选择设置页");
-    openPicker.props.onClick();
-    const choose = async () => {
-      const tree = await env.renderComponent(pageSlot.component, { reset: false });
-      return findNodes(tree, n => n.props?.["aria-label"] === "添加插件设置页")[0];
-    };
-    const picker = await choose();
-    assert.deepEqual(findNodes(picker, n => n.type === "option").map(o => o.props.value),
-      ["", "section:fixture-panel", "tab:third-party"]);
-    await picker.props.onChange({ target: { value: "section:fixture-panel" } });
-    const pin = { page: "section:fixture-panel", label: "Example panel" };
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: ["fixture-b", pin] });
-    const extra = await env.renderComponent(pageSlot.component, { reset: false });
-    const [first] = findNodes(extra, n => n.props?.["aria-label"] === "排在首位");
-    await first.props.onChange({ target: { value: pin.page } });
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [pin, "fixture-b"] });
-    const moved = await env.renderComponent(pageSlot.component, { reset: false });
-    await findNodes(moved, n => n.type === "button" && collectText(n) === "取消固定")[0].props.onClick();
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: ["fixture-b"] });
+    // Visibility settings are independent of notifications and the permanent footer.
+    for (const [label, key] of [["服务与窗口状态", "Status"], ["运行任务统计", "Tasks"], ["待处理数量", "Waiting"],
+      ["任务与审批列表", "List"], ["内存总量", "Memory"], ["进程内存明细", "Processes"], ["插件栏", "Plugins"]]) {
+      const [toggle] = findNodes(treeZh, n => n.props?.["aria-label"] === label);
+      assert.equal(toggle.props["aria-checked"], "true");
+      await toggle.props.onClick();
+      assert.deepEqual(env.fetchCalls.at(-1).body, { ["trayShow" + key]: false });
+    }
+    const byLabel = (tree, label) => findNodes(tree, n => n.props?.["aria-label"] === label)[0];
+    const render = () => env.renderComponent(pageSlot.component, { reset: false });
+    assert.equal(lookups, 0);
+    assert.ok(!env.fetchCalls.some(call => call.url.endsWith("/tray-options")));
+    findNodes(treeZh, n => n.type === "button" && collectText(n) === "管理插件")[0].props.onClick();
+    const picker = await render();
+    for (const title of ["Example panel", "Third-party tab", "Preference", "fixture-auto"])
+      assert.ok(byLabel(picker, "固定 " + title));
+    for (const title of ["First", "Second", "Composite", "WebDesk", "All plugins", "Tool B"])
+      assert.ok(!byLabel(picker, "固定 " + title));
+    const a = { page: "section:fixture-a", label: "示例甲" };
+    const b = { page: "section:fixture-b", label: "示例乙" };
+    await byLabel(picker, "上移 Tool B").props.onClick();
+    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [b, a] });
+    await byLabel(await render(), "移除 示例甲").props.onClick();
+    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [b] });
+    const switchPicker = byLabel(await render(), "快捷开关 · Tool B");
+    assert.equal(switchPicker.props.value, "");
+    await switchPicker.props.onChange({ target: { value: "active" } });
+    const enabled = { ...b, label: "Tool B", field: "active" };
+    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [enabled] });
+    const tree = await render();
+    byLabel(tree, "搜索插件").props.onChange({ target: { value: "panel" } });
+    const filtered = await render();
+    assert.ok(!byLabel(filtered, "固定 Preference"));
+    await byLabel(filtered, "固定 Example panel").props.onClick();
+    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [enabled, { page: "section:fixture-panel", label: "Example panel" }] });
+    assert.ok(env.fetchCalls.every(call => !call.url.endsWith("/tray-plugin")));
 
     // Trigger locale/change -> label updates and in-place mounted component re-renders to English
     eventHandlers.get("locale/change")({ active: "en-US" });
     assert.equal(pageSlot.meta.label(), "DSH WebDesk");
     const treeEn = await env.renderComponent(pageSlot.component, { reset: false });
     assert.match(collectText(treeEn), /Tray shortcuts/);
-    assert.doesNotMatch(collectText(treeEn), /First shortcut/);
+    assert.match(collectText(treeEn), /Tray visibility/);
     assert.match(collectText(treeEn), /Memory & Window/);
     assert.match(collectText(treeEn), /Launch at login/);
     assert.match(collectText(treeEn), /Silent start/);

@@ -14,7 +14,7 @@ namespace DshWebDesk
         {
             if (_probedPlugins) return;
             _probedPlugins = true;
-            var items = WebDeskTrayPopup.CreateMenu(false, true, false, null, null, null, null, null, null);
+            var items = WebDeskTrayPopup.CreateMenu(false, false, null, null, null, null);
             using (var popup = new WebDeskTrayPopup(items, false, 1f))
             {
                 try
@@ -23,7 +23,7 @@ namespace DshWebDesk
                     LoadTrayPlugins();
                     var entry = items.Single(i => i.IconKind == "plugins");
                     if (items.Any(i => i.Plugin != null) || _pluginRows.Values.Any(r => r.Busy || r.Enabled.HasValue) ||
-                        popup.Width != 242 || popup.Height != 311)
+                        popup.Width != 242 || popup.Height != 259)
                         throw new Exception("plugin controls loaded before expansion");
                     var move = typeof(WebDeskTrayPopup).GetMethod("OnMouseMove",
                         System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
@@ -31,7 +31,7 @@ namespace DshWebDesk
                     for (int i = 0; i < 40 && popup.PluginMenu == null; i++) await Task.Delay(50);
                     var menu = popup.PluginMenu;
                     if (menu == null) throw new Exception("hover did not expand");
-                    var rows = menu.Items.Where(i => i.Plugin != null && !i.Gear).ToArray();
+                    var rows = menu.Items.Where(i => i.Plugin != null && i.Switch).ToArray();
                     if (rows.Length != 2) throw new Exception("missing shortcut");
                     var mouse = typeof(WebDeskTrayPopup).GetMethod("OnMouseClick",
                         System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
@@ -40,7 +40,7 @@ namespace DshWebDesk
                         for (int i = 0; i < 200 && rows.Any(r => r.Plugin.Busy); i++) await Task.Delay(50);
                         foreach (var row in rows)
                         {
-                            bool expected = (row.Plugin.Id == "fixture-b") != (step == 1);
+                            bool expected = (row.Plugin.Id == "section:fixture-b") != (step == 1);
                             if (row.Plugin.Enabled != expected || !row.CanClick)
                                 throw new Exception(row.Plugin.Id + " step " + step + " " + row.Plugin.Status);
                             if (step == 2) continue;

@@ -24,32 +24,9 @@ namespace DshWebDesk
         public bool recoverBackend = true;
         public string[] trayPlugins = new string[0];
         public readonly Dictionary<string, string> TrayPageLabels = new Dictionary<string, string>();
-        public readonly Dictionary<string, string> TrayControlLabels = new Dictionary<string, string>();
-
-        public readonly Dictionary<string, float[][]> TrayGlyphs = new Dictionary<string, float[][]>();
-        private static float[][] ParseGlyph(object raw)
-        {
-            var lines = raw as System.Collections.IList;
-            if (lines == null || lines.Count == 0 || lines.Count > 12) return null;
-            var glyph = new List<float[]>();
-            foreach (var stroke in lines)
-            {
-                var values = stroke as System.Collections.IList;
-                if (values == null || (values.Count != 4 && values.Count != 5)) return null;
-                var line = new float[values.Count];
-                for (int i = 0; i < line.Length; ++i)
-                {
-                    var value = values[i];
-                    if (!(value is int || value is decimal || value is double || value is float)) return null;
-                    float v = Convert.ToSingle(value);
-                    if (float.IsNaN(v) || Math.Abs(v) > 8) return null;
-                    line[i] = v;
-                }
-                if (line.Length == 5 && (line[2] <= line[0] || line[3] <= line[1] || line[4] < 0)) return null;
-                glyph.Add(line);
-            }
-            return glyph.ToArray();
-        }
+        public readonly Dictionary<string, string> TrayFields = new Dictionary<string, string>();
+        public bool trayShowStatus = true, trayShowTasks = true, trayShowWaiting = true, trayShowList = true;
+        public bool trayShowMemory = true, trayShowProcesses = true, trayShowPlugins = true;
 
         public string dshThemeMode = "system"; // system | dark | light
         public bool notifyEnabled = true;
@@ -229,36 +206,36 @@ namespace DshWebDesk
             if (dict.TryGetValue("trayPlugins", out v) && v is System.Collections.IList)
             {
                 var ids = new List<string>();
-                object permission;
-                bool allowSwitches = dict.TryGetValue("allowTraySwitches", out permission) && true.Equals(permission);
                 TrayPageLabels.Clear();
-                TrayControlLabels.Clear();
-                TrayGlyphs.Clear();
+                TrayFields.Clear();
                 foreach (var item in (System.Collections.IList)v)
                 {
                     var pin = item as Dictionary<string, object>;
                     object raw;
-                    if (pin == null) continue;
-                    bool page = pin.TryGetValue("page", out raw);
-                    if (!page && (!allowSwitches || !pin.TryGetValue("id", out raw))) continue;
+                    if (pin == null || !pin.TryGetValue("page", out raw)) continue;
                     string id = raw as string;
-                    if (id == null || ids.Contains(id)) continue;
-                    if (page)
-                    {
-                        if (!Regex.IsMatch(id, @"^(section|tab):[^\s\x00-\x1f\x7f]{1,128}\z") ||
-                            id == "section:plugins" || id == "section:dsh-webdesk") continue;
-                    }
-                    else if (!Regex.IsMatch(id, @"^[a-zA-Z0-9@][a-zA-Z0-9@._/-]{0,127}\z") ||
-                        id == "plugins" || id == "dsh-webdesk") continue;
+                    if (id == null || ids.Contains(id) || !Regex.IsMatch(id, @"^(section|tab|item|form):[^\s\x00-\x1f\x7f]{1,128}\z") ||
+                        id == "section:plugins" || id == "section:dsh-webdesk" || id == "form:dsh-webdesk" ||
+                        id == "section:general" || id == "section:models" || id == "section:agent-presets" || id == "tab:all") continue;
                     var label = pin.TryGetValue("label", out raw) ? raw as string : null;
                     label = Regex.Replace(label ?? "", @"[\x00-\x1f\x7f]", " ").Trim();
                     if (label.Length == 0) label = id.Substring(id.IndexOf(':') + 1);
-                    (page ? TrayPageLabels : TrayControlLabels)[id] = label.Length > 64 ? label.Substring(0, 64) : label;
-                    if (!page && pin.TryGetValue("glyph", out raw)) TrayGlyphs[id] = ParseGlyph(raw);
+                    TrayPageLabels[id] = label.Length > 64 ? label.Substring(0, 64) : label;
+                    var field = pin.TryGetValue("field", out raw) ? raw as string : null;
+                    if (field != null && Regex.IsMatch(field, @"^[a-zA-Z0-9_-]{1,96}\z") &&
+                        field != "__proto__" && field != "constructor" && field != "prototype") TrayFields[id] = field;
                     ids.Add(id);
+                    if (ids.Count == 64) break;
                 }
                 trayPlugins = ids.ToArray();
             }
+            if (dict.TryGetValue("trayShowStatus", out v) && v is bool) trayShowStatus = (bool)v;
+            if (dict.TryGetValue("trayShowTasks", out v) && v is bool) trayShowTasks = (bool)v;
+            if (dict.TryGetValue("trayShowWaiting", out v) && v is bool) trayShowWaiting = (bool)v;
+            if (dict.TryGetValue("trayShowList", out v) && v is bool) trayShowList = (bool)v;
+            if (dict.TryGetValue("trayShowMemory", out v) && v is bool) trayShowMemory = (bool)v;
+            if (dict.TryGetValue("trayShowProcesses", out v) && v is bool) trayShowProcesses = (bool)v;
+            if (dict.TryGetValue("trayShowPlugins", out v) && v is bool) trayShowPlugins = (bool)v;
             if (dict.TryGetValue("recoverBackend", out v) && v is bool) recoverBackend = (bool)v;
             if (dict.TryGetValue("releaseOnClose", out v) && v is bool) releaseOnClose = (bool)v;
             if (dict.TryGetValue("dshThemeMode", out v) && v is string)

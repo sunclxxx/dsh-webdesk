@@ -13,16 +13,18 @@ namespace DshWebDesk
         public readonly string Id;
         public readonly string Name;
         public bool? Enabled;
-        public bool Busy, Missing;
+        public bool Busy;
+        public string FieldLabel;
         public string Status;
-        public readonly bool HasSwitch;
-        public float[][] Glyph;
+        public readonly string Field;
+        public int Revision;
+        public bool HasSwitch { get { return !string.IsNullOrEmpty(Field); } }
 
-        public TrayPluginRow(string id, string label, bool hasSwitch = false)
+        public TrayPluginRow(string id, string label, string field = null)
         {
             Id = id;
             Name = label ?? id;
-            HasSwitch = hasSwitch;
+            Field = field;
         }
     }
 
@@ -31,32 +33,27 @@ namespace DshWebDesk
         // Keep one operation per plugin, even across closing and reopening the popup.
         private readonly Dictionary<string, TrayPluginRow> _pluginRows = new Dictionary<string, TrayPluginRow>();
 
+        private const string ManagePlugins = "webdesk:manage";
+
         private void LoadTrayPlugins()
         {
             if (_activePopup == null || _activePopup.IsDisposed) return;
             var rows = new List<TrayPluginRow>();
+            bool show = _isReady && _settings.trayShowPlugins;
             foreach (var id in new List<string>(_pluginRows.Keys))
-                if (!_settings.TrayControlLabels.ContainsKey(id)) _pluginRows.Remove(id);
-            if (_isReady) foreach (var id in _settings.trayPlugins)
+                if (!show || !_settings.TrayPageLabels.ContainsKey(id)) _pluginRows.Remove(id);
+            if (show) foreach (var id in _settings.trayPlugins)
             {
-                string label;
-                if (_settings.TrayPageLabels.TryGetValue(id, out label))
-                {
-                    rows.Add(new TrayPluginRow(id, label));
-                    continue;
-                }
+                string field, label = _settings.TrayPageLabels[id];
+                _settings.TrayFields.TryGetValue(id, out field);
                 TrayPluginRow row;
-                if (!_settings.TrayControlLabels.TryGetValue(id, out label)) continue;
-                if (!_pluginRows.TryGetValue(id, out row) || row.Name != label)
-                    _pluginRows[id] = row = new TrayPluginRow(id, label, true);
-                _settings.TrayGlyphs.TryGetValue(id, out row.Glyph);
+                if (!_pluginRows.TryGetValue(id, out row) || row.Name != label || row.Field != field)
+                    _pluginRows[id] = row = new TrayPluginRow(id, label, field);
                 rows.Add(row);
             }
-            _activePopup.SetPlugins(rows, ToggleTrayPlugin, OpenTraySettings, () =>
-            {
-                foreach (var row in rows)
-                    if (row.HasSwitch && !row.Busy) QueryPlugin(row, null);
-            });
+            _activePopup.SetPlugins(rows, ToggleTrayPlugin, OpenTraySettings,
+                row => { if (!row.Busy) QueryPlugin(row, null); },
+                show ? (Action)(() => OpenTraySettings(ManagePlugins)) : null);
         }
 
         private MainWebWindow _pluginWindow;
@@ -69,7 +66,7 @@ namespace DshWebDesk
 
         private void OpenTraySettings(string id)
         {
-            if (!_isReady || Array.IndexOf(_settings.trayPlugins, id) < 0) return;
+            if (!_isReady || !_settings.trayShowPlugins || (id != ManagePlugins && !_settings.TrayPageLabels.ContainsKey(id))) return;
             if (_pluginWindow != null && !_pluginWindow.IsDisposed && _pluginWindow.PluginPageId == id)
             {
                 _pluginWindow.RestoreAndFocus();
@@ -103,10 +100,18 @@ namespace DshWebDesk
 
         private void QueryPlugin(TrayPluginRow row, bool? target)
         {
-            if (!_settings.TrayControlLabels.ContainsKey(row.Id) || _serviceUri == null || !_serviceUri.IsLoopback || string.IsNullOrEmpty(_ipcSecret)) return;
+            string field;
+            if (!_settings.trayShowPlugins || !_settings.TrayFields.TryGetValue(row.Id, out field) ||
+                field != row.Field || _serviceUri == null || !_serviceUri.IsLoopback || string.IsNullOrEmpty(_ipcSecret))
+            {
+                row.Enabled = null;
+                row.Status = "不可用";
+                return;
+            }
             var endpoint = new Uri(_serviceUri, "/dsh-webdesk/api/tray-plugin");
             var generation = _dshGeneration;
             var secret = _ipcSecret;
+            var revision = row.Revision;
             row.Busy = true;
             row.Status = target.HasValue ? (target.Value ? "开启中" : "关闭中") : "读取中";
             if (_activePopup != null && _activePopup.PluginMenu != null) _activePopup.PluginMenu.Invalidate();
@@ -114,6 +119,8 @@ namespace DshWebDesk
             {
                 bool? actual = null;
                 bool missing = false;
+                int actualRevision = 0;
+                string label = null;
                 try
                 {
                     var req = (HttpWebRequest)WebRequest.Create(endpoint);
@@ -124,7 +131,7 @@ namespace DshWebDesk
                     req.Headers["X-Dsh-WebDesk-Secret"] = secret;
                     req.Timeout = req.ReadWriteTimeout = target.HasValue ? 36000 : 12000;
                     var json = new JavaScriptSerializer { MaxJsonLength = 1024 };
-                    var data = new Dictionary<string, object> { { "id", row.Id } };
+                    var data = new Dictionary<string, object> { { "id", row.Id }, { "field", row.Field }, { "revision", revision } };
                     if (target.HasValue) data["enabled"] = target.Value;
                     var bytes = Encoding.UTF8.GetBytes(json.Serialize(data));
                     req.ContentLength = bytes.Length;
@@ -136,8 +143,15 @@ namespace DshWebDesk
                         int length = reader.ReadBlock(buffer, 0, buffer.Length);
                         var result = json.Deserialize<Dictionary<string, object>>(new string(buffer, 0, length));
                         object value;
+                        object version;
                         if (result.TryGetValue("ok", out value) && true.Equals(value) &&
-                            result.TryGetValue("enabled", out value) && value is bool) actual = (bool)value;
+                            result.TryGetValue("revision", out version) && version is int &&
+                            result.TryGetValue("enabled", out value) && value is bool)
+                        {
+                            actual = (bool)value;
+                            actualRevision = (int)version;
+                            if (result.TryGetValue("label", out value)) label = value as string;
+                        }
                         else missing = result.TryGetValue("reason", out value) && "missing".Equals(value);
                     }
                 }
@@ -145,9 +159,12 @@ namespace DshWebDesk
                 catch (Exception) { /* A malformed response is not a confirmed change. */ }
                 RunForService(generation, () =>
                 {
+                    TrayPluginRow current;
+                    if (!_pluginRows.TryGetValue(row.Id, out current) || current != row) return;
                     row.Busy = false;
+                    row.Revision = actualRevision;
                     row.Enabled = actual;
-                    row.Missing = missing;
+                    row.FieldLabel = label;
                     row.Status = actual.HasValue ? "" : (missing ? "未加载" : "不可用");
                     if (_activePopup != null && _activePopup.PluginMenu != null) _activePopup.PluginMenu.Invalidate();
                     if (target.HasValue && actual != target)

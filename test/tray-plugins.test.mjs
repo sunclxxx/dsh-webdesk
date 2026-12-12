@@ -3,84 +3,121 @@ import { test } from "node:test";
 import { sanitizeSettings } from "../lib/defaults.js";
 import { createTrayControls, trayPlugins } from "../lib/tray-plugins.js";
 
-const fixture = (id, extra = {}) => ({ id, zh: "示例", en: "Tool", read: () => false, set: () => {}, ...extra });
-const harness = entries => createTrayControls({ emit(event, register) {
-  assert.equal(event, "desktop/tray-controls");
-  entries.forEach(register);
-} });
+const page = { page: "section:alpha", label: "My page" };
+const pin = { ...page, field: "active" };
+const request = { id: pin.page, field: pin.field };
 
-test("legacy names and defaults are inert, page pins never discover or switch a provider", async () => {
-  const page = { page: "section:alpha", label: "My page" };
-  const fresh = sanitizeSettings({});
-  assert.equal(fresh.allowTraySwitches, false);
-  assert.deepEqual(fresh.trayPlugins, []);
-  const upgraded = sanitizeSettings({ trayPlugins: ["beta", "alpha", page, null, page] });
+function fixture() {
+  const doc = {
+    ns: "alpha", autoGenerate: true, applies: "live", revision: 12,
+    schema: { uid: 1, refs: {
+      1: { type: "object", dict: { active: 2, private: 2, hidden: 3, nested: 1, text: 4, locked: 5 } },
+      2: { type: "boolean", meta: { description: "Active" } },
+      3: { type: "boolean", meta: { hidden: true } },
+      4: { type: "string" }, 5: { type: "boolean", meta: { readonly: true } }
+    } },
+    value: { active: false, private: true, hidden: true, text: "sensitive", locked: true },
+    secrets: [{ path: ["private"] }]
+  };
+  const documents = [doc];
+  const config = sanitizeSettings({ trayPlugins: [pin] });
+  const service = {
+    writable: true, reads: 0, writes: 0,
+    describe(options) {
+      assert.deepEqual(options, { redactSecrets: true });
+      this.reads++;
+      return documents;
+    },
+    async mutate(ns, ops, expectedRevision) {
+      assert.equal(ns, doc.ns);
+      assert.equal(expectedRevision, doc.revision);
+      assert.deepEqual(ops, [{ op: "set", path: ["active"], value: true }]);
+      this.writes++;
+      doc.value.active = true;
+      doc.revision++;
+    }
+  };
+  return { doc, documents, config, service, tray: createTrayControls(() => service, () => config) };
+}
+
+test("unconfigured pages and legacy switches grant no permissions or automatic discovery", async () => {
+  assert.deepEqual(sanitizeSettings({}).trayPlugins, []);
+  const upgraded = sanitizeSettings({ allowTraySwitches: true, trayPlugins: ["alpha", page, page, null] });
   assert.deepEqual(upgraded.trayPlugins, [page]);
-  let probes = 0;
-  const tray = createTrayControls({ emit(event, register) { probes++; register(fixture("alpha")); } });
-  for (const pins of [null, [], upgraded.trayPlugins]) {
-    assert.deepEqual(tray.snapshot(pins).rows, pins ?? []);
-    assert.deepEqual(await tray.control(pins, "alpha", true), { ok: false, reason: "unsupported" });
-  }
-  assert.equal(probes, 0);
-  assert.deepEqual(tray.snapshot([page], true, true).rows, [page]);
-  assert.equal(probes, 1);
+  assert.ok(!("allowTraySwitches" in upgraded));
+  const { config, tray, service } = fixture();
+  config.trayPlugins = upgraded.trayPlugins;
+  assert.equal((await tray.control(request)).reason, "unsupported");
+  assert.equal(service.reads, 0);
 });
 
-test("switch discovery and pinning require separate opt-ins and can be revoked", () => {
-  const page = { page: "tab:extra", label: "Tab" };
-  const tray = harness([fixture("beta"), fixture("alpha")]);
-  const config = sanitizeSettings({ allowTraySwitches: true });
-  const available = tray.snapshot(config.trayPlugins, true, config.allowTraySwitches);
-  assert.deepEqual(available.trayControls.map(p => p.id), ["beta", "alpha"]);
-  assert.deepEqual(available.rows, []);
-  const pinned = sanitizeSettings({ trayPlugins: ["beta", null, "alpha", "beta", "/bad", "section:fake", page] }, config);
-  assert.deepEqual(pinned.trayPlugins, ["beta", "alpha", page]);
-  assert.deepEqual(sanitizeSettings({ releaseOnClose: false }, pinned).trayPlugins, pinned.trayPlugins);
-  const off = sanitizeSettings({ allowTraySwitches: false }, pinned);
-  assert.deepEqual(off.trayPlugins, [page]);
-  assert.deepEqual(sanitizeSettings({ allowTraySwitches: true }, off).trayPlugins, [page]);
+test("pins carry only slot identities, labels and optional simple keys", () => {
+  assert.deepEqual(trayPlugins([
+    { ...pin, label: " My\npage ", url: "https://example.org", value: true },
+    { page: "tab:x", field: "constructor" }, { page: "item:pref" }, { page: "form:extra", field: "one.two" },
+    { page: "section:dsh-webdesk" }, { page: "tab:all" }, { page: "webdesk:manage" }, { page: "tab:" },
+    { page: "https://example.org" }, { page: "section:bad key" }
+  ]), [pin, { page: "tab:x", label: "x" }, { page: "item:pref", label: "pref" }, { page: "form:extra", label: "extra" }]);
+  assert.equal(trayPlugins(Array.from({ length: 80 }, (_, i) => ({ page: "section:" + i }))).length, 64);
 });
 
-test("slot pins are data, never permission to supply a route, credentials or control", async () => {
-  const tab = { page: "tab:extra", label: "Extra tab" };
-  const pins = trayPlugins([{ ...tab, url: "https://example.org", label: " Extra\ntab " },
-    { page: "section:plugins" }, { page: "section:dsh-webdesk" }, { page: "tab:" }, { page: "section:bad key" }]);
-  assert.deepEqual(pins, [tab]);
-  const tray = harness([fixture("alpha")]);
-  assert.deepEqual(await tray.control(pins, "alpha", true), { ok: false, reason: "unsupported" });
-  assert.deepEqual(await tray.control(null, "tab:extra", true), { ok: false, reason: "unsupported" });
+test("visibility preferences persist independently and ignore non-booleans", () => {
+  const values = Object.keys(sanitizeSettings({})).filter(key => key.startsWith("trayShow"));
+  assert.equal(values.length, 7);
+  const config = sanitizeSettings({ trayPlugins: [page], ...Object.fromEntries(values.map(key => [key, false])) });
+  const saved = sanitizeSettings({ trayShowTasks: "yes", notifyEnabled: false }, config);
+  assert.ok(values.every(key => saved[key] === false));
+  assert.deepEqual(saved.trayPlugins, [page]);
 });
 
-test("switches require exact IDs, reject conflicts, limit glyphs and follow unloads", async () => {
-  const entries = [fixture("alpha", { aliases: ["previous"], glyph: [[-3, -1, 3, 1, 1]] }),
-    fixture("beta", { glyph: [[-50, 2, 3, 0]] })];
-  const tray = harness(entries);
-  const snapshot = tray.snapshot(["previous", "alpha", "beta"], false);
-  assert.deepEqual(snapshot.trayPlugins, ["alpha", "beta"]);
-  assert.equal(snapshot.rows[0].label, "Tool");
-  assert.deepEqual(snapshot.rows[0].glyph, [[-3, -1, 3, 1, 1]]);
-  assert.equal(snapshot.rows[1].glyph, undefined);
-  assert.equal(tray.snapshot(["alpha"]).rows[0].label, "示例");
-  assert.equal((await tray.control(["previous"], "alpha")).reason, "unsupported");
-  assert.deepEqual(Object.keys(snapshot.trayControls[0]).sort(), ["en", "id", "zh"]);
-  entries.pop();
-  assert.deepEqual(await tray.control(["beta"], "beta", true), { ok: false, reason: "unsupported" });
-  entries.push(fixture("alpha"));
-  assert.deepEqual(tray.snapshot(["alpha"]).rows, []);
+test("catalog returns only labels for safe live booleans, respects host policy and unloads", async () => {
+  const { doc, documents, service, tray } = fixture();
+  assert.deepEqual(tray.catalog(), [{ ns: "alpha", fields: [{ key: "active", label: "Active" }] }]);
+  service.writable = false;
+  assert.deepEqual(tray.catalog(), []);
+  service.writable = true;
+  doc.autoGenerate = false;
+  assert.deepEqual(tray.catalog(), []);
+  doc.autoGenerate = true;
+  documents.push({ ...doc });
+  assert.deepEqual(tray.catalog(), []);
+  documents.length = 0;
+  assert.equal((await tray.control(request)).reason, "missing");
+  assert.equal(service.writes, 0);
 });
 
-test("only boolean state crosses the tray boundary, with one pending change per plugin", async () => {
-  const pins = ["alpha", "beta", "failure"];
-  let finish, enabled = false;
-  const tray = harness([fixture("alpha", {
-    read: () => enabled, set: next => new Promise(resolve => { finish = () => { enabled = next; resolve(); }; })
-  }), fixture("beta", { read: () => ({ secret: true }) }), fixture("failure", { read() { throw Error("private"); } })]);
-  assert.equal((await tray.control(pins, "alpha", "true")).reason, "unsupported");
-  const action = tray.control(pins, "alpha", true);
-  assert.equal((await tray.control(pins, "alpha", false)).reason, "busy");
-  assert.equal((await tray.control(pins, "beta")).reason, "unavailable");
-  assert.equal((await tray.control(pins, "failure")).reason, "unavailable");
-  finish();
-  assert.deepEqual(await action, { ok: true, enabled: true });
+test("one explicit boolean is writable with its host revision and confirmed by a fresh read", async () => {
+  const { service, tray, config } = fixture();
+  assert.deepEqual(await tray.control(request), { ok: true, enabled: false, revision: 12, label: "Active" });
+  for (const patch of [{ id: "tab:alpha" }, { field: "other" }, { enabled: 1 }, { revision: 10 }])
+    assert.equal((await tray.control({ ...request, enabled: true, revision: 12, ...patch })).ok, false);
+  assert.equal(service.writes, 0);
+  const changed = tray.control({ ...request, enabled: true, revision: 12 });
+  assert.equal((await tray.control(request)).reason, "busy");
+  assert.deepEqual(await changed, { ok: true, enabled: true, revision: 13, label: "Active" });
+  config.trayShowPlugins = false;
+  assert.equal((await tray.control({ ...request, enabled: false, revision: 13 })).reason, "unsupported");
+  assert.equal(service.writes, 1);
+});
+
+test("only finite public choices are available in quick forms and never as switches", async () => {
+  const { doc, config, tray } = fixture();
+  const schema = doc.schema.refs;
+  schema[1].dict.mode = 6;
+  schema[6] = { type: "union", list: [7, 8] };
+  schema[7] = { type: "const", value: "plain" };
+  schema[8] = { type: "const", value: "detail" };
+  doc.value.mode = "plain";
+  assert.deepEqual(tray.catalog()[0].fields[1].choices.map(item => item.value), ["plain", "detail"]);
+  config.trayPlugins = [{ ...pin, field: "mode" }];
+  assert.equal((await tray.control({ ...request, field: "mode" })).reason, "missing");
+  schema[8].meta = { secret: true };
+  assert.equal(tray.catalog()[0].fields.length, 1);
+});
+
+test("revoking an in-flight pin never publishes a stale confirmation", async () => {
+  const { config, tray } = fixture();
+  const result = tray.control({ ...request, revision: 12, enabled: true });
+  config.trayPlugins = [];
+  assert.equal((await result).reason, "missing");
 });
