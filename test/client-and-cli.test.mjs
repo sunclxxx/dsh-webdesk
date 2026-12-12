@@ -64,6 +64,7 @@ function loadClientModule({
   themeSource = "system",
   darkAttr = "false",
   withSwitches = false,
+  handleRequest,
   failInitialState = false
 } = {}) {
   const code = fs.readFileSync(CLIENT_JS_PATH, "utf8");
@@ -144,11 +145,17 @@ function loadClientModule({
       };
       return [states[idx], setState];
     },
-    useEffect(fn) {
-      pendingEffects.push(fn);
+    useEffect(fn, deps) {
+      const idx = hookIdx++;
+      if (!deps || !states[idx] || deps.some((value, i) => !Object.is(value, states[idx][i]))) {
+        pendingEffects.push(fn);
+        states[idx] = deps;
+      }
     },
-    useCallback(fn) {
-      return fn;
+    useCallback(fn, deps) {
+      const idx = hookIdx++;
+      if (!states[idx] || deps.some((value, i) => !Object.is(value, states[idx].deps[i]))) states[idx] = { fn, deps };
+      return states[idx].fn;
     },
     useRef(init) {
       const idx = hookIdx++;
@@ -171,6 +178,8 @@ function loadClientModule({
         method: opts.method || "GET",
         body: opts.body ? JSON.parse(opts.body) : undefined
       });
+      const custom = handleRequest?.(fetchCalls.at(-1));
+      if (custom) return custom;
       if (url.endsWith("/tray-options")) return { ok: true, json: async () => ({
         ok: true, forms: [
           { ns: "fixture-b", fields: [{ key: "active", label: "Active" }] },
@@ -190,6 +199,7 @@ function loadClientModule({
           status: 200,
           json: async () => ({
             ok: true,
+            trayRevision: "rev",
             settings: { ...mockSettings },
             runtime: {
               supported: true,
@@ -205,7 +215,7 @@ function loadClientModule({
         return {
           ok: true,
           status: 200,
-          json: async () => ({ ok: true, settings: { ...mockSettings } })
+          json: async () => ({ ok: true, settings: { ...mockSettings }, trayRevision: "rev" })
         };
       }
       return {
@@ -284,7 +294,7 @@ describe("Client UI contract (lib/client.js)", () => {
     const panel = await env.renderComponent(section, { reset: false });
     const [picker] = findNodes(panel, n => n.props?.["aria-label"] === "固定 Panel B");
     await picker.props.onClick();
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [{ page: "section:fixture-b", label: "Panel B" }] });
+    assert.deepEqual(env.fetchCalls.at(-1).body, { trayRevision: "rev", trayPlugins: [{ page: "section:fixture-b", label: "Panel B" }] });
     assert.ok(env.fetchCalls.every(call => /^\/dsh-webdesk\/api\/(state|settings|theme|tray-options)$/.test(call.url)));
   });
 
@@ -437,20 +447,20 @@ describe("Client UI contract (lib/client.js)", () => {
     const a = { page: "section:fixture-a", label: "示例甲" };
     const b = { page: "section:fixture-b", label: "示例乙" };
     await byLabel(picker, "上移 Tool B").props.onClick();
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [b, a] });
+    assert.deepEqual(env.fetchCalls.at(-1).body, { trayRevision: "rev", trayPlugins: [b, a] });
     await byLabel(await render(), "移除 示例甲").props.onClick();
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [b] });
+    assert.deepEqual(env.fetchCalls.at(-1).body, { trayRevision: "rev", trayPlugins: [b] });
     const switchPicker = byLabel(await render(), "快捷开关 · Tool B");
     assert.equal(switchPicker.props.value, "");
     await switchPicker.props.onChange({ target: { value: "active" } });
     const enabled = { ...b, label: "Tool B", field: "active" };
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [enabled] });
+    assert.deepEqual(env.fetchCalls.at(-1).body, { trayRevision: "rev", trayPlugins: [enabled] });
     const tree = await render();
     byLabel(tree, "搜索插件").props.onChange({ target: { value: "panel" } });
     const filtered = await render();
     assert.ok(!byLabel(filtered, "固定 Preference"));
     await byLabel(filtered, "固定 Example panel").props.onClick();
-    assert.deepEqual(env.fetchCalls.at(-1).body, { trayPlugins: [enabled, { page: "section:fixture-panel", label: "Example panel" }] });
+    assert.deepEqual(env.fetchCalls.at(-1).body, { trayRevision: "rev", trayPlugins: [enabled, { page: "section:fixture-panel", label: "Example panel" }] });
     assert.ok(env.fetchCalls.every(call => !call.url.endsWith("/tray-plugin")));
 
     // Trigger locale/change -> label updates and in-place mounted component re-renders to English
@@ -472,6 +482,60 @@ describe("Client UI contract (lib/client.js)", () => {
         ["off", "Off", "false"]
       ]
     );
+  });
+
+  it("refreshes a stale manager without losing pins or reapplying the rejected change", async () => {
+    let section, attempts = 0;
+    const env = loadClientModule({ handleRequest({ url }) {
+      if (url.endsWith("/tray-options") && !attempts++) return Promise.reject(new Error("offline"));
+      if (url.endsWith("/settings")) return { ok: false, status: 409, json: async () => ({
+        ok: false, error: "stale-pins", trayRevision: "new",
+        settings: { trayPlugins: [{ page: "tab:external", label: "Saved elsewhere" }] }
+      }) };
+    } });
+    env.loadedModule.apply({ slots: {
+      inject(_name, fn) { fn(); },
+      register(meta, component) { if (meta.name === "settings.section") section = component; }
+    } });
+    const render = () => env.renderComponent(section, { reset: false });
+    const entry = (tree, label) => findNodes(tree, n => n.props?.["aria-label"] === label)[0];
+    const initial = await env.renderComponent(section);
+    findNodes(initial, n => n.type === "button" && collectText(n) === "管理插件")[0].props.onClick();
+    entry(await render(), "重新加载快捷表单").props.onClick();
+    await entry(await render(), "固定 fixture-b").props.onClick();
+    const refreshed = await render();
+    assert.match(collectText(refreshed), /其他窗口/);
+    assert.ok(entry(refreshed, "移除 Saved elsewhere"));
+    assert.equal(env.fetchCalls.filter(c => c.url.endsWith("/settings")).length, 1);
+    await entry(refreshed, "固定 fixture-b").props.onClick();
+    assert.equal(env.fetchCalls.at(-1).body.trayRevision, "new");
+    assert.equal(env.fetchCalls.at(-1).body.trayPlugins[0].page, "tab:external");
+  });
+
+  it("serializes rapid edits and rolls back to the last confirmed setting on repeated failures", async () => {
+    let section, finish, attempts = 0;
+    const failure = { ok: false, status: 500, json: async () => ({ ok: false, error: "Save failed" }) };
+    const env = loadClientModule({ handleRequest({ url }) {
+      if (url.endsWith("/settings")) return ++attempts === 1 ? new Promise(done => { finish = done; }) : failure;
+    } });
+    env.loadedModule.apply({ slots: {
+      inject(_name, fn) { fn(); },
+      register(meta, component) { if (meta.name === "settings.section") section = component; }
+    } });
+    const render = () => env.renderComponent(section, { reset: false });
+    const toggle = tree => findNodes(tree, n => n.props?.["aria-label"] === "关窗时释放前端")[0];
+    const first = toggle(await env.renderComponent(section)).props.onClick();
+    const next = toggle(await render());
+    assert.equal(next.props["aria-checked"], "false");
+    const second = next.props.onClick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(attempts, 1);
+    finish(failure);
+    await Promise.all([first, second]);
+    assert.equal(attempts, 2);
+    const tree = await render();
+    assert.equal(toggle(tree).props["aria-checked"], "true");
+    assert.match(collectText(tree), /Save failed/);
   });
 
   it("renders error alert + Retry button when initial /state fails and treats data-ds-dark-theme='false' as light", async () => {

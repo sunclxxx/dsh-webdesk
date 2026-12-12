@@ -53,6 +53,8 @@ Under **Settings → DSH WebDesk → Tray visibility**, choose service status, t
 
 The single-column footer always retains release, restart, logs and exit. When a terminal owns the backend the restart action is disabled and exit only disconnects. Double-clicking the tray restores an existing window or creates a new one if it was released.
 
+Use **Tab / Shift + Tab** to move between enabled actions, **Home / End** to jump to the first or last, and **Enter / Space** to activate. Use the arrow keys to expand Plugins and move between a name, switch and gear. **Esc** returns to the parent menu.
+
 ### Live tray readings
 
 Hover for the task count, pending prompts and private bytes. Right-click for the session and job counts, plus memory used by the backend, its helpers, WebView2 and the tray. Tasks include running sessions and jobs that are running or stopping. Approvals and questions are shown separately. The backend stays online when idle.
@@ -72,13 +74,15 @@ One **插件** (Plugins) row opens a flyout. Nothing is pinned by default. An up
 3. Click a name or gear in the flyout for a standalone page. The workspace and the DSH settings panel stay closed if they were closed. Save before switching pages. Closing the page releases its WebView2 control.
 4. To add a switch, change **Settings only** to a specific field where supported. Toggle that field in the flyout without loading a WebView. Select **Settings only** again to remove the switch. Each page holds up to eight pins.
 
+If another window on the same service has changed your pins, the manager shows the updated list. Review it and retry your edit. If quick forms fail to load, choose **Retry**. Standalone settings pages remain available.
+
 Supported DSH contributions include independent settings sections, plugin tabs and labeled preferences. Public live forms can also provide top-level booleans and fixed choices when DSH permits form generation. A native switch requires an explicitly selected boolean from a matching namespace. WebDesk never infers a plugin's start or stop command or edits its files directly.
 
 Pages requiring their parent container or child slots may be unavailable. Plugins with no supported DSH entry cannot be pinned. An unavailable switch still leaves access to the original settings page.
 
 ### Return to a session
 
-Right-click the tray icon to see approvals, plan reviews and questions ahead of running tasks. The list shows four rows per page, up to 100 rows, even when notifications are muted. Click a row or the body of a Windows notification to open its session. Jobs without a session show status only. Navigation never approves a request.
+Right-click the tray icon to see approvals, plan reviews and questions ahead of running tasks. The list shows up to four rows per page and 100 rows in total. The pending count continues to update when the list is hidden or has reached its limit. Click a row or the body of a Windows notification to open its session. If the row changes during a click, release does not open the replacement. Jobs without a session show status only. Navigation never approves a request.
 
 ### Backend ownership and crash recovery
 

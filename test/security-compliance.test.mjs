@@ -155,7 +155,9 @@ describe("HTTP API security, auth, CSRF, and validation", () => {
     assert.equal((await send({ ...request, enabled: false }, headers)).status, 400);
     await post({ trayShowPlugins: true, trayPlugins: [] });
     assert.equal((await send(request, headers)).status, 400);
-    assert.equal((await createApiHarness({allowAuth:false}).invokeRaw("GET", "/tray-options", "")).status, 403);
+    const denied = createApiHarness({ allowAuth: false });
+    for (const endpoint of ["/tray-options", "/tray-pins"])
+      assert.equal((await denied.invokeRaw("GET", endpoint, "")).status, 403);
   });
 
   it("rejects wrong or empty x-dsh-webdesk-secret on /decision without falling through to fence", async () => {

@@ -51,7 +51,20 @@ namespace DshWebDesk
             catch (ArgumentException) { return true; }
         }
 
-        // Exercise the WinForms hit test without sending input to the user's desktop.
+        // Exercise both pointer events against the disposable popup. No desktop input.
+        private static void Pointer(WebDeskTrayPopup popup, string method, int x, int y)
+        {
+            var target = typeof(WebDeskTrayPopup).GetMethod(method,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            target.Invoke(popup, new object[] { new MouseEventArgs(MouseButtons.Left, 1, x, y, 0) });
+        }
+
+        private static void Click(WebDeskTrayPopup popup, int x, int y)
+        {
+            Pointer(popup, "OnMouseDown", x, y);
+            Pointer(popup, "OnMouseUp", x, y);
+        }
+
         private static void ClickTask(MainWebWindow window, int cycle)
         {
             var items = new List<TrayPopupItem> { new TrayPopupItem { Kind = "action", Label = "Main" } };
@@ -63,10 +76,7 @@ namespace DshWebDesk
                     rows.Add(new TrayTaskRow { Title = "row-" + i, Category = "test", Waiting = true,
                         SessionId = i == 0 ? "webdesk-fixture-1" : i == 4 ? "webdesk-fixture-2" : "" });
                 popup.SetTasks(rows, row => { hits++; window.SelectSession(row.SessionId); });
-                var mouse = typeof(WebDeskTrayPopup).GetMethod("OnMouseClick",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                Action<TrayPopupItem> click = item => mouse.Invoke(popup, new object[] {
-                    new MouseEventArgs(MouseButtons.Left, 1, item.Bounds.Left + 2, item.Bounds.Top + 2, 0) });
+                Action<TrayPopupItem> click = item => Click(popup, item.Bounds.Left + 2, item.Bounds.Top + 2);
                 Check(items.Count(i => i.IsTask && i.Kind == "action" && !i.KeepOpen) == 4, "Incorrect page size");
                 click(items.Single(i => i.Label == "row-1"));
                 Check(hits == 0 && !popup.IsDisposed, "Job without an owner was actionable");
@@ -217,8 +227,6 @@ namespace DshWebDesk
                     }
                     popup.SetTasks(new List<TrayTaskRow>(), row => { });
                     Check(popup.Height == idleHeight, "Task area left a gap");
-                    var mouse = typeof(WebDeskTrayPopup).GetMethod("OnMouseClick",
-                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
                     var move = typeof(WebDeskTrayPopup).GetMethod("OnMouseMove",
                         System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
                     var leave = typeof(WebDeskTrayPopup).GetMethod("OnMouseLeave",
@@ -264,8 +272,7 @@ namespace DshWebDesk
                         Check(menu.ClientRectangle.Contains(item.Bounds) &&
                             !menu.Items.Any(i => i != item && i.Bounds.IntersectsWith(item.Bounds)), "Bad flyout hit targets");
                     var gear = menu.Items.First(i => i.Gear);
-                    Action<int> click = x => mouse.Invoke(menu, new object[] {
-                        new MouseEventArgs(MouseButtons.Left, 1, x, gear.Bounds.Top + gear.Bounds.Height / 2, 0) });
+                    Action<int> click = x => Click(menu, x, gear.Bounds.Top + gear.Bounds.Height / 2);
                     rows[0].Enabled = null;
                     Check(gear.CanClick, "A missing switch blocked the settings page");
                     click(gear.Bounds.Left - 1);
@@ -316,6 +323,54 @@ namespace DshWebDesk
                 menu.Items.Single(i => i.Gear).OnClick();
                 Check(opened == "tab:9", "Page gear did not open the plugin");
             }
+            // A click must not be redirected if the selected task finishes before release.
+            var changing = WebDeskTrayPopup.CreateMenu(false, true, null, null, null, null);
+            using (var popup = new WebDeskTrayPopup(changing, false, 1f))
+            {
+                string opened = "";
+                Action<string> refresh = id => popup.SetTasks(new List<TrayTaskRow> {
+                    new TrayTaskRow { SessionId = id, Title = id } }, row => opened = row.SessionId);
+                refresh("first");
+                var y = changing.First(item => item.IsTask).Bounds.Top + 4;
+                Pointer(popup, "OnMouseDown", 8, y);
+                refresh("second");
+                Pointer(popup, "OnMouseUp", 8, y);
+                Check(opened == "" && !popup.IsDisposed, "Task changed under a press");
+                Click(popup, 8, y);
+                Check(opened == "second", "Fresh task click did not work");
+            }
+            using (var popup = new WebDeskTrayPopup(
+                WebDeskTrayPopup.CreateMenu(false, true, null, null, null, null), false, 1f))
+            {
+                var keyDown = typeof(WebDeskTrayPopup).GetMethod("OnKeyDown",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Action<Keys> key = code => keyDown.Invoke(popup, new object[] { new KeyEventArgs(code) });
+                popup.SetPlugins(many, r => {}, id => {}, manage: () => {});
+                var work = Screen.PrimaryScreen.WorkingArea;
+                popup.Left = work.Right - popup.Width - 2;
+                popup.PositionPlugins(work);
+                key(Keys.End);
+                Check(popup.CurrentItem.IconKind == "exit", "End did not reach the last action");
+                key(Keys.Tab);
+                Check(popup.CurrentItem.IconKind == "plugins", "Tab did not wrap");
+                key(Keys.Tab);
+                Check(popup.CurrentItem.IconKind == "log", "Disabled actions received focus");
+                key(Keys.Shift | Keys.Tab);
+                key(Keys.Left);
+                var menu = popup.PluginMenu;
+                Check(menu.CurrentItem.Label == "Plugin 1", "Left did not enter the left flyout");
+                key(Keys.End);
+                key(Keys.Shift | Keys.Tab);
+                key(Keys.Enter);
+                Check(menu.CurrentItem.Label == "Plugin 9", "Keyboard page switch lost focus");
+                key(Keys.Tab);
+                Check(menu.CurrentItem.Gear, "Tab missed settings");
+                key(Keys.Right);
+                Check(popup.PluginMenu == null && popup.CurrentItem.IconKind == "plugins", "Right did not return to the owner");
+                key(Keys.Home);
+                Check(popup.AccessibleDescription == "插件", "Missing focus label");
+            }
+            Console.WriteLine("Verified keyboard navigation and task replacement during a click");
             // Exercise actual owned HWNDs with no visible windows or cursor movement.
             var main = WebDeskTrayPopup.CreateMenu(true, false, null, null, null, null);
             using (var popup = new WebDeskTrayPopup(main, true, 1f))
@@ -338,6 +393,61 @@ namespace DshWebDesk
                 Check(menu.IsDisposed, "Closing the root left a flyout behind");
             }
             Console.WriteLine("Verified tray plugin controls at 100%, 125%, 150% and 200%");
+        }
+
+        private static async Task ExpectPage(WebView2 view, string expression, string message)
+        {
+            for (int i = 0; i < 80; i++)
+            {
+                if (view.CoreWebView2 != null && await view.CoreWebView2.ExecuteScriptAsync(
+                    "Boolean(" + expression + ")") == "true") return;
+                await Task.Delay(100);
+            }
+            throw new InvalidOperationException(message);
+        }
+
+        private static async Task CheckPinConflict(MainWebWindow original, WebView2 view,
+            string dataDir, Uri service, string iconPath)
+        {
+            // Both windows use the disposable host. The second writer starts with
+            // an old list and must review the first change before it can save.
+            const string pin = "name => [...document.querySelectorAll('.dsh-webdesk-choices .dsh-webdesk-row')]" +
+                ".find(row => row.querySelector('.dsh-webdesk-row-title')?.textContent === name)?.querySelector('button')";
+            const string pins = "document.querySelector('.dsh-webdesk-pins')?.textContent";
+            const string first = "(" + pin + ")('fixture-a')";
+            const string second = "(" + pin + ")('fixture-b')";
+            using (var icon = NativeUi.LoadManagedIcon(iconPath, 32))
+            using (var other = new MainWebWindow(icon, iconPath, null, dataDir, () => true, () => false,
+                Console.Error.WriteLine, pluginPageId: "webdesk:manage"))
+            {
+                other.ShowInTaskbar = false;
+                other.Opacity = 0;
+                other.Show();
+                other.NavigateTo(service, service.AbsoluteUri);
+                await Until(() => other.CurrentPageUrl != null, "Second pin manager did not load");
+                var peer = other.Controls.OfType<WebView2>().Single();
+                await ExpectPage(peer, second, "Missing second fixture pin");
+                await ExpectPage(view, first, "Missing first fixture pin");
+                await peer.CoreWebView2.ExecuteScriptAsync(second + ".click()");
+                await ExpectPage(peer, pins + "?.includes('fixture-b') && document.querySelector('[role=status]')",
+                    "Second manager did not save its pin");
+                await view.CoreWebView2.ExecuteScriptAsync(first + ".click()");
+                await ExpectPage(view, pins + "?.includes('fixture-b') && document.querySelector('[role=alert]') && " + first,
+                    "Stale manager overwrote the newer pin");
+                await view.CoreWebView2.ExecuteScriptAsync(first + ".click()");
+                await ExpectPage(view, pins + "?.includes('fixture-a') && " + pins + "?.includes('fixture-b') && " +
+                    "document.querySelectorAll('.dsh-webdesk-pins select:enabled').length === 2 && " +
+                    "document.querySelector('[role=status]')", "Retry did not preserve both pins");
+                original.Size = original.MinimumSize;
+                view.ZoomFactor = 1.25;
+                await Task.Delay(200);
+                await ExpectPage(view, "[...document.querySelectorAll('main[data-webdesk-page],.dsh-webdesk-row,button.dsh-webdesk-btn')]" +
+                    ".every(el => el.scrollWidth <= el.clientWidth + 1 && (el.tagName !== 'BUTTON' || el.scrollHeight <= el.clientHeight + 1))",
+                    "Narrow manager clipped content at 125% zoom");
+                view.ZoomFactor = 1.0;
+                other.ForceClose();
+            }
+            Console.WriteLine("Verified concurrent pin edits, conflict recovery and narrow manager layout");
         }
 
         private static async Task CheckPluginWindow(string dataDir, Uri service, string id, bool shared = false)
@@ -367,6 +477,7 @@ namespace DshWebDesk
                 Check(opened, "Missing standalone plugin page " + id);
                 Console.WriteLine("Opened standalone plugin " + id);
                 var pids = window.BrowserPids();
+                if (manager) await CheckPinConflict(window, view, dataDir, service, iconPath);
                 if (form)
                 {
                     await core.ExecuteScriptAsync("document.querySelector('button[role=switch]').click()");

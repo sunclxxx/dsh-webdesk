@@ -110,6 +110,7 @@ function createMockPlugin({
         cb({
           typertGateway: {
             pendingRemoteEvents,
+            getPendingRemoteEvents: () => [...pendingRemoteEvents.values()],
             cancelRemoteEvent(pending) {
               pendingRemoteEvents.delete(pending.id);
               cancelledGatewayEvents.push(pending.id);
@@ -316,6 +317,58 @@ describe("Host plugin lifecycle, approvals, masking, and i18n", () => {
     capturedNotify.length = 0;
     capturedConfig.length = 0;
     capturedDismiss.length = 0;
+  });
+
+  it("protects tray pins from stale settings and only needs the pin snapshot in the manager", async () => {
+    const h = createMockPlugin();
+    const read = () => h.invokeApi("GET", "/tray-pins");
+    const save = (trayPlugins, trayRevision) => h.invokeApi("POST", "/settings", { trayPlugins, trayRevision });
+    const first = await read();
+    assert.equal(first.status, 200);
+    assert.deepEqual(first.data.settings, { trayShowPlugins: true, trayPlugins: [] });
+    assert.equal(typeof first.data.trayRevision, "string");
+    const a = { page: "section:one", label: "One" }, b = { page: "tab:two", label: "Two" };
+    const updated = await save([a], first.data.trayRevision);
+    assert.equal(updated.status, 200);
+    assert.notEqual(updated.data.trayRevision, first.data.trayRevision);
+    const stale = await save([b], first.data.trayRevision);
+    assert.equal(stale.status, 409);
+    assert.deepEqual(stale.data.settings.trayPlugins, [a]);
+    assert.equal(stale.data.trayRevision, updated.data.trayRevision);
+    assert.deepEqual(loadSettings().trayPlugins, [a]);
+    await h.invokeApi("POST", "/settings", { trayShowMemory: false });
+    assert.equal((await save([a, b], updated.data.trayRevision)).status, 200);
+    assert.deepEqual(loadSettings().trayPlugins, [a, b]);
+    assert.equal(loadSettings().trayShowMemory, false);
+    assert.ok(!Object.hasOwn(loadSettings(), "trayRevision"));
+  });
+
+  it("never takes the host theme or locale from a similarly named settings namespace", async () => {
+    const h = createMockPlugin({ initialSettingsDocs: [
+      { ns: "fixture-theme", value: { theme: "dark" } },
+      { ns: "ui-theme", value: { preference: "light" } }
+    ] });
+    assert.equal(loadSettings().dshThemeMode, "light");
+    h.setSettingsDocs([{ ns: "fixture-theme", value: { theme: "dark" } }], "fixture-theme");
+    assert.equal(loadSettings().dshThemeMode, "light");
+  });
+
+  it("counts distinct pending prompts past the display limit even when task labels are hidden", async () => {
+    saveSettings({ trayShowList: false, notifyEnabled: false });
+    const h = createMockPlugin();
+    for (let i = 0; i < 101; i++)
+      h.pendingRemoteEvents.set(i, { event: "approval/request", agentId: "session-" + i });
+    const approve = h.listeners.get("approval/request")[0].fn;
+    let first, second;
+    const one = approve({ agent: { id: "session-0" } }, () => new Promise(done => { first = done; }));
+    const two = approve({ agent: { id: "local" } }, () => new Promise(done => { second = done; }));
+    try {
+      assert.equal(capturedConfig.at(-1).waitingRequests, 102);
+      assert.deepEqual(capturedConfig.at(-1).tasks, []);
+      await h.invokeApi("POST", "/settings", { trayShowList: true });
+      assert.equal(capturedConfig.at(-1).waitingRequests, 102);
+      assert.equal(capturedConfig.at(-1).tasks.length, 100);
+    } finally { first("rejected"); second("rejected"); await Promise.all([one, two]); }
   });
 
   it("lists pending requests by session even when muted, and removes only resolved rows", async () => {

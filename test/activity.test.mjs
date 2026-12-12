@@ -26,6 +26,19 @@ it("deduplicates observed and live turns, shared jobs, and remote prompts", () =
     { activeTurns: 1, activeJobs: 0, waitingRequests: 1, partial: true });
 });
 
+it("keeps prompts and sessions available while a job registry is reloading", () => {
+  const rows = [];
+  const gateway = { getPendingRemoteEvents: () => [{ event: "approval/request", agentId: "work" }] };
+  const jobs = { list(owner) {
+    if (owner === "work") throw new Error("reloading");
+    return [{ id: "shared", status: "running", kind: "test" }];
+  } };
+  const data = readActivity({ get: name => name === "jobs" ? jobs : null }, new Set(["work"]), 0,
+    gateway, (kind, id) => rows.push([kind, id]));
+  assert.deepEqual(data, { activeTurns: 1, activeJobs: 1, waitingRequests: 1, partial: true });
+  assert.deepEqual(rows, [["job", undefined], ["remote", "work"], ["running", "work"]]);
+});
+
 it("uses the shipped multi-size pixel whale for the app, shortcuts and PNG consumers", () => {
   const ico = fs.readFileSync(PIXEL_ICO);
   assert.deepEqual(Array.from({ length: ico.readUInt16LE(4) }, (_, i) => ico[6 + 16 * i] || 256),

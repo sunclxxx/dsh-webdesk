@@ -86,6 +86,12 @@ test("catalog returns only labels for safe live booleans, respects host policy a
   assert.equal(service.writes, 0);
 });
 
+test("one malformed host descriptor cannot hide unrelated public settings", () => {
+  const { doc, documents, tray } = fixture();
+  documents.unshift({ ...doc, ns: "incomplete", secrets: {} });
+  assert.deepEqual(tray.catalog(), [{ ns: "alpha", fields: [{ key: "active", label: "Active" }] }]);
+});
+
 test("one explicit boolean is writable with its host revision and confirmed by a fresh read", async () => {
   const { service, tray, config } = fixture();
   assert.deepEqual(await tray.control(request), { ok: true, enabled: false, revision: 12, label: "Active" });

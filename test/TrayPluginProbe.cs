@@ -33,8 +33,12 @@ namespace DshWebDesk
                     if (menu == null) throw new Exception("hover did not expand");
                     var rows = menu.Items.Where(i => i.Plugin != null && i.Switch).ToArray();
                     if (rows.Length != 2) throw new Exception("missing shortcut");
-                    var mouse = typeof(WebDeskTrayPopup).GetMethod("OnMouseClick",
-                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    Action<MouseEventArgs> clickSwitch = e =>
+                    {
+                        foreach (string method in new[] { "OnMouseDown", "OnMouseUp" })
+                            typeof(WebDeskTrayPopup).GetMethod(method, flags).Invoke(menu, new object[] { e });
+                    };
                     for (int step = 0; step < 3; step++)
                     {
                         for (int i = 0; i < 200 && rows.Any(r => r.Plugin.Busy); i++) await Task.Delay(50);
@@ -45,9 +49,9 @@ namespace DshWebDesk
                                 throw new Exception(row.Plugin.Id + " step " + step + " " + row.Plugin.Status);
                             if (step == 2) continue;
                             var click = new MouseEventArgs(MouseButtons.Left, 1, row.Bounds.Right - 15, row.Bounds.Top + 10, 0);
-                            mouse.Invoke(menu, new object[] { click });
+                            clickSwitch(click);
                             if (row.CanClick || !row.Plugin.Busy) throw new Exception("not locked during switch");
-                            mouse.Invoke(menu, new object[] { click });
+                            clickSwitch(click);
                         }
                         if (_mainWindow != null || _activePopup != popup || popup.IsDisposed || popup.PluginMenu != menu || menu.IsDisposed)
                             throw new Exception("unexpected window change");

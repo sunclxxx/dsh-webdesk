@@ -490,16 +490,13 @@ namespace DshWebDesk
         private void RefreshServiceStatus()
         {
             if (!_isReady) return;
-            if (_settings.trayShowWaiting && WaitingCount > 0)
-            {
-                var label = "待处理 " + WaitingCount + " 项";
-                UpdateStatus(label, label, Color.FromArgb(245, 158, 11));
-                return;
-            }
+            // Keep the port and service ownership visible. The count has its own
+            // column and tooltip entry, independently controlled by the user.
+            bool waiting = _settings.trayShowWaiting && WaitingCount > 0;
             var status = _bridge == null ? "运行中" : "已连接";
             UpdateStatus(status + " · " + _activePort,
                 status + " | Profile: " + _settings.profile + " | " + _serviceUri.GetLeftPart(UriPartial.Authority),
-                Color.FromArgb(34, 197, 94));
+                waiting ? Color.FromArgb(245, 158, 11) : Color.FromArgb(34, 197, 94));
         }
 
         private void UpdateStatus(string shortStatus, string detailStatus, Color dotColor)
