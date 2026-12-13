@@ -449,6 +449,27 @@ namespace DshWebDesk
             Console.WriteLine("Verified concurrent pin edits, conflict recovery and narrow manager layout");
         }
 
+        private static async Task CheckBottomPanelButton(WebView2 view, bool standalone)
+        {
+            var result = await view.CoreWebView2.ExecuteScriptAsync(
+                @"(() => {
+                    const outer = document.createElement('button'), inner = document.createElement('button');
+                    const visible = el => getComputedStyle(el).display !== 'none';
+                    document.body.appendChild(outer);
+                    (document.querySelector('main[data-webdesk-page]') || document.body).appendChild(inner);
+                    try {
+                        for (const label of ['展开底部面板', '折叠底部面板', 'Expand bottom panel', 'Collapse bottom panel']) {
+                            outer.setAttribute('aria-label', label);
+                            inner.setAttribute('aria-label', label);
+                            if (visible(outer) !== " + (standalone ? "false" : "true") + @" || !visible(inner)) return false;
+                        }
+                        outer.setAttribute('aria-label', 'Other action');
+                        return visible(outer);
+                    } finally { outer.remove(); inner.remove(); }
+                })()");
+            Check(result == "true", "Bottom panel button visibility leaked across pages");
+        }
+
         private static async Task CheckPluginWindow(string dataDir, Uri service, string id, bool shared = false)
         {
             var iconPath = Environment.GetEnvironmentVariable("DSH_WEBDESK_PROBE_ICON");
@@ -474,6 +495,7 @@ namespace DshWebDesk
                     if (!opened) await Task.Delay(125);
                 }
                 Check(opened, "Missing standalone plugin page " + id);
+                await CheckBottomPanelButton(view, true);
                 Console.WriteLine("Opened standalone plugin " + id);
                 var pids = window.BrowserPids();
                 if (manager) await CheckPinConflict(window, view, dataDir, service, iconPath);
@@ -587,6 +609,7 @@ namespace DshWebDesk
                         if (!fixture && cycle == 0)
                         {
                             await CheckPluginWindow(dataDir, service, "tab:fixture-tab", true);
+                            await CheckBottomPanelButton(view, false);
                             Check(await core.ExecuteScriptAsync(
                                 "window.webdeskTestSelected === '" + desired + "' && !window.__webdeskPluginPage && " +
                                 "localStorage.getItem('test-page') === 'tab:fixture-tab' && !document.querySelector('[data-webdesk-page],[data-modal=settings]')")
