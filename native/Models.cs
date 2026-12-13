@@ -24,7 +24,6 @@ namespace DshWebDesk
         public bool recoverBackend = true;
         public string[] trayPlugins = new string[0];
         public readonly Dictionary<string, string> TrayPageLabels = new Dictionary<string, string>();
-        public readonly Dictionary<string, string> TrayFields = new Dictionary<string, string>();
         public bool trayShowStatus = true, trayShowTasks = true, trayShowWaiting = true, trayShowList = true;
         public bool trayShowMemory = true, trayShowProcesses = true, trayShowPlugins = true;
 
@@ -207,7 +206,6 @@ namespace DshWebDesk
             {
                 var ids = new List<string>();
                 TrayPageLabels.Clear();
-                TrayFields.Clear();
                 foreach (var item in (System.Collections.IList)v)
                 {
                     var pin = item as Dictionary<string, object>;
@@ -221,9 +219,6 @@ namespace DshWebDesk
                     label = Regex.Replace(label ?? "", @"[\x00-\x1f\x7f]", " ").Trim();
                     if (label.Length == 0) label = id.Substring(id.IndexOf(':') + 1);
                     TrayPageLabels[id] = label.Length > 64 ? label.Substring(0, 64) : label;
-                    var field = pin.TryGetValue("field", out raw) ? raw as string : null;
-                    if (field != null && Regex.IsMatch(field, @"^[a-zA-Z0-9_-]{1,96}\z") &&
-                        field != "__proto__" && field != "constructor" && field != "prototype") TrayFields[id] = field;
                     ids.Add(id);
                     if (ids.Count == 64) break;
                 }

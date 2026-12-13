@@ -67,16 +67,19 @@ WebDesk connects to a local loopback service running the plugin via a Windows na
 
 ### Tray shortcuts
 
-One **插件** (Plugins) row opens a flyout. Nothing is pinned by default. An upgrade retains manually pinned pages. Re-select any desired switches using DSH's standard settings. No WebDesk-specific integration is required.
+One **插件** (Plugins) row opens a flyout with up to eight pins per page. Nothing is pinned by default. Upgrading keeps your pins. Starting with 2.5.0, each switch to the left of a gear controls the **whole bundle** in DSH Plugin Manager. Previous bindings to individual settings are ignored.
 
 1. Hover over **插件** and select **添加插件…** or **管理插件…**. Alternatively, use **Settings → DSH WebDesk → Tray shortcuts → Manage**.
 2. Search by name or ID and select **Pin**. Use the arrows to reorder entries. Removing a pin leaves the plugin running. Hiding the menu keeps all pins.
 3. Click a name or gear in the flyout for a standalone page. The workspace and the DSH settings panel stay closed if they were closed. Save before switching pages. Closing the page releases its WebView2 control.
-4. To add a switch, change **Settings only** to a specific field where supported. Toggle that field in the flyout without loading a WebView. Select **Settings only** again to remove the switch. Each page holds up to eight pins.
+4. Hover over the switch to check the bundle name. Click to enable or disable it without loading a WebView. Pins for the same bundle update together. Disabled bundles stay pinned so you can re-enable them and reopen settings. WebDesk tells you if DSH requires a restart.
+5. A switch with dots is syncing. A dash indicates an unavailable switch. When the page and package IDs differ, select the corresponding bundle in **管理插件…**. Read-only, missing or unsupported bundles cannot be toggled.
+
+Disabling a bundle can interrupt active work. DSH has no common signal for current plugin use, so the switch acts immediately. Save your work first.
 
 If another window on the same service has changed your pins, the manager shows the updated list. Review it and retry your edit. If quick forms fail to load, choose **Retry**. Standalone settings pages remain available.
 
-Supported DSH contributions include independent settings sections, plugin tabs and labeled preferences. Public live forms can also provide top-level booleans and fixed choices when DSH permits form generation. A native switch requires an explicitly selected boolean from a matching namespace. WebDesk never infers a plugin's start or stop command or edits its files directly.
+Supported DSH contributions include independent settings sections, plugin tabs and labeled preferences. Public live forms can also provide top-level booleans and fixed choices when DSH permits form generation. Switches use DSH Plugin Manager. Plugins need no WebDesk-specific integration. WebDesk never edits their files directly.
 
 Pages requiring their parent container or child slots may be unavailable. Plugins with no supported DSH entry cannot be pinned. An unavailable switch still leaves access to the original settings page.
 

@@ -28,14 +28,7 @@ function fixture() {
       this.reads++;
       return documents;
     },
-    async mutate(ns, ops, expectedRevision) {
-      assert.equal(ns, doc.ns);
-      assert.equal(expectedRevision, doc.revision);
-      assert.deepEqual(ops, [{ op: "set", path: ["active"], value: true }]);
-      this.writes++;
-      doc.value.active = true;
-      doc.revision++;
-    }
+    async mutate() { this.writes++; throw new Error("Tray switches must not edit form values"); }
   };
   return { doc, documents, config, service, tray: createTrayControls(() => service, () => config) };
 }
@@ -51,13 +44,16 @@ test("unconfigured pages and legacy switches grant no permissions or automatic d
   assert.equal(service.reads, 0);
 });
 
-test("pins carry only slot identities, labels and optional simple keys", () => {
+test("pins carry only slot identities, labels and optional DSH bundle names", () => {
   assert.deepEqual(trayPlugins([
     { ...pin, label: " My\npage ", url: "https://example.org", value: true },
     { page: "tab:x", field: "constructor" }, { page: "item:pref" }, { page: "form:extra", field: "one.two" },
     { page: "section:dsh-webdesk" }, { page: "tab:all" }, { page: "webdesk:manage" }, { page: "tab:" },
     { page: "https://example.org" }, { page: "section:bad key" }
-  ]), [pin, { page: "tab:x", label: "x" }, { page: "item:pref", label: "pref" }, { page: "form:extra", label: "extra" }]);
+  ]), [page, { page: "tab:x", label: "x" }, { page: "item:pref", label: "pref" }, { page: "form:extra", label: "extra" }]);
+  assert.deepEqual(trayPlugins([{ ...page, bundle: "@sample/tool" }]), [{ ...page, bundle: "@sample/tool" }]);
+  for (const name of ["dsh-webdesk", "../folder", "https://example.org"])
+    assert.deepEqual(trayPlugins([{ ...page, bundle: name }]), [page]);
   assert.equal(trayPlugins(Array.from({ length: 80 }, (_, i) => ({ page: "section:" + i }))).length, 64);
 });
 
@@ -82,7 +78,7 @@ test("catalog returns only labels for safe live booleans, respects host policy a
   documents.push({ ...doc });
   assert.deepEqual(tray.catalog(), []);
   documents.length = 0;
-  assert.equal((await tray.control(request)).reason, "missing");
+  assert.equal((await tray.control(request)).reason, "unsupported");
   assert.equal(service.writes, 0);
 });
 
@@ -92,18 +88,104 @@ test("one malformed host descriptor cannot hide unrelated public settings", () =
   assert.deepEqual(tray.catalog(), [{ ns: "alpha", fields: [{ key: "active", label: "Active" }] }]);
 });
 
-test("one explicit boolean is writable with its host revision and confirmed by a fresh read", async () => {
-  const { service, tray, config } = fixture();
-  assert.deepEqual(await tray.control(request), { ok: true, enabled: false, revision: 12, label: "Active" });
-  for (const patch of [{ id: "tab:alpha" }, { field: "other" }, { enabled: 1 }, { revision: 10 }])
-    assert.equal((await tray.control({ ...request, enabled: true, revision: 12, ...patch })).ok, false);
-  assert.equal(service.writes, 0);
-  const changed = tray.control({ ...request, enabled: true, revision: 12 });
-  assert.equal((await tray.control(request)).reason, "busy");
-  assert.deepEqual(await changed, { ok: true, enabled: true, revision: 13, label: "Active" });
+function bundle(name, extra = {}) {
+  return { name, installed: true, availability: "profile", enabled: true, rows: [], ...extra };
+}
+
+function hostTest(pins = [page], rows = [bundle("alpha")]) {
+  const config = sanitizeSettings({ trayPlugins: pins });
+  const changes = [];
+  const manager = {
+    reads: 0,
+    async listBundles() { this.reads++; return rows; },
+    async setBundleEnabled(name, enabled) {
+      changes.push([name, enabled]);
+      rows.find(bundle => name === bundle.name).enabled = enabled;
+      return { application: "applied" };
+    }
+  };
+  const tray = createTrayControls(() => { throw Error("Must not access settings"); }, () => config, () => manager);
+  return { tray, changes, manager, rows, config };
+}
+const read = { read: true };
+const disable = { id: page.page, bundle: "alpha", enabled: false };
+
+test("one host inventory powers all capsule switches without reading plugin settings", async () => {
+  const { tray, manager, changes } = hostTest([
+    { ...page, field: "active" }, { page: "tab:custom", bundle: "alpha" }, { page: "section:beta-settings" },
+    { page: "form:box" }, { page: "item:unknown" }
+  ], [bundle("alpha", { source: "private", meta: { messages: "private" } }),
+      bundle("dsh-beta", { enabled: false }), bundle("@sample/package", { rows: [{ rowId: "box" }] })]);
+  const status = await tray.control(read);
+  assert.equal(manager.reads, 1);
+  assert.deepEqual(status.states, [
+    { id: page.page, bundle: "alpha", enabled: true }, { id: "tab:custom", bundle: "alpha", enabled: true },
+    { id: "section:beta-settings", bundle: "dsh-beta", enabled: false },
+    { id: "form:box", bundle: "@sample/package", enabled: true }, { id: "item:unknown" }
+  ]);
+  assert.doesNotMatch(JSON.stringify(await tray.choices()), /private/);
+  const off = await tray.control(disable);
+  assert.ok(off.ok && !off.states[0].enabled && !off.states[1].enabled);
+  assert.ok((await tray.control(disable)).ok, "A repeated click never flips the state back");
+  const on = await tray.control({ ...disable, enabled: true });
+  assert.ok(on.ok && on.states[0].enabled && on.states[1].enabled);
+  assert.deepEqual(changes, [["alpha", false], ["alpha", true]]);
+});
+
+test("read-only, missing, ambiguous, unpinned and host-owned bundles cannot be toggled", async () => {
+  for (const rows of [
+    [bundle("alpha", { readOnlyReason: "management-required" })],
+    [bundle("alpha", { readOnlyReason: "protected" }), bundle("dsh-alpha")],
+    [bundle("alpha", { availability: "missing" })],
+    [bundle("alpha", { installed: false, availability: "installation" })],
+    [bundle("alpha", { enabled: false, error: { code: "unsupported-platform" } })],
+    [bundle("dsh-webdesk", { rows: [{ rowId: "alpha" }] })],
+    [bundle("alpha", { rows: [{ moduleName: "dsh-webdesk" }] })],
+    [bundle("alpha"), bundle("ambiguous", { rows: [{ rowId: "alpha" }] })]
+  ]) {
+    const { tray, changes } = hostTest([page], rows);
+    assert.deepEqual((await tray.control(read)).states, [{ id: page.page }]);
+    assert.equal((await tray.control(disable)).ok, false);
+    assert.equal(changes.length, 0);
+  }
+  const { tray, changes, config } = hostTest([page], [bundle("alpha"), bundle("another")]);
+  for (const request of [{ ...disable, id: "tab:other" }, { ...disable, bundle: "another" },
+    { ...disable, enabled: 1 }, { ...disable, field: "active" }, { ...disable, bundle: "dsh-webdesk" }])
+    assert.equal((await tray.control(request)).ok, false);
   config.trayShowPlugins = false;
-  assert.equal((await tray.control({ ...request, enabled: false, revision: 13 })).reason, "unsupported");
-  assert.equal(service.writes, 1);
+  assert.equal((await tray.control(disable)).reason, "unsupported");
+  assert.equal(changes.length, 0);
+});
+
+test("manual bundle selection survives disabled pages without retargeting old clicks", async () => {
+  const { tray, config, changes, rows } = hostTest([page], [
+    bundle("alpha"), bundle("@demo/other", { enabled: false }), bundle("locked", { readOnlyReason: "locked" })
+  ]);
+  config.trayPlugins = [{ ...page, bundle: "@demo/other" }];
+  assert.deepEqual(await tray.choices(), { bundles: ["@demo/other", "alpha"], matches: [{ page: page.page, bundle: "alpha" }] });
+  assert.equal((await tray.control(disable)).reason, "stale");
+  assert.ok((await tray.control({ id: page.page, bundle: "@demo/other", enabled: true })).ok);
+  rows.splice(1, 1);
+  assert.deepEqual((await tray.control(read)).states, [{ id: page.page }]);
+  assert.deepEqual(changes, [["@demo/other", true]]);
+});
+
+test("rejects stale and concurrent writes and distinguishes applied, failed and deferred changes", async () => {
+  const { tray, changes, manager, config, rows } = hostTest();
+  const first = tray.control(disable);
+  assert.equal((await tray.control(disable)).reason, "busy");
+  config.trayPlugins = [];
+  assert.equal((await first).ok, false);
+  assert.equal(changes.length, 0);
+  config.trayPlugins = [page];
+  manager.setBundleEnabled = async () => ({ application: "applied" });
+  assert.equal((await tray.control(disable)).reason, "failed", "must confirm actual saved state");
+  manager.setBundleEnabled = async () => ({ application: "overridden" });
+  assert.equal((await tray.control(disable)).reason, "failed");
+  manager.setBundleEnabled = async () => { rows[0].enabled = false; return { application: "restart-required" }; };
+  assert.equal((await tray.control(disable)).restart, true);
+  manager.setBundleEnabled = async () => { config.trayPlugins = []; return { application: "applied" }; };
+  assert.equal((await tray.control({ ...disable, enabled: true })).reason, "stale");
 });
 
 test("only finite public choices are available in quick forms and never as switches", async () => {
@@ -116,14 +198,7 @@ test("only finite public choices are available in quick forms and never as switc
   doc.value.mode = "plain";
   assert.deepEqual(tray.catalog()[0].fields[1].choices.map(item => item.value), ["plain", "detail"]);
   config.trayPlugins = [{ ...pin, field: "mode" }];
-  assert.equal((await tray.control({ ...request, field: "mode" })).reason, "missing");
+  assert.equal((await tray.control({ ...request, field: "mode" })).reason, "unsupported");
   schema[8].meta = { secret: true };
   assert.equal(tray.catalog()[0].fields.length, 1);
-});
-
-test("revoking an in-flight pin never publishes a stale confirmation", async () => {
-  const { config, tray } = fixture();
-  const result = tray.control({ ...request, revision: 12, enabled: true });
-  config.trayPlugins = [];
-  assert.equal((await result).reason, "missing");
 });

@@ -54,7 +54,10 @@ function createApiHarness({ allowAuth = true, ipcSecret = "sec-test-secret-token
 
   const mockCtx = {
     fiber: {},
-    get: name => name === "settings" ? {
+    get: name => name === "pluginManager" ? {
+      listBundles: async () => [{ name: "fixture-b", installed: true, enabled: true, rows: [] }],
+      setBundleEnabled: async () => ({ application: "failed" })
+    } : name === "settings" ? {
       writable: true,
       describe: () => [{ ns: "fixture-b", applies: "live", autoGenerate: true, revision: 2,
         schema: { type: "object", dict: { active: { type: "boolean" } } }, value: { active: true } }],
@@ -139,16 +142,16 @@ describe("HTTP API security, auth, CSRF, and validation", () => {
     const api = createApiHarness();
     const send = (body, headers) => api.invokeRaw("POST", "/tray-plugin", JSON.stringify(body), headers);
     const headers = { "x-dsh-webdesk-secret": "sec-test-secret-token" };
-    const request = { id: "section:fixture-b", field: "active", revision: 2 };
+    const request = { id: "section:fixture-b", bundle: "fixture-b", enabled: true };
     assert.equal((await send(request)).status, 403);
     assert.equal((await send(request, { "x-dsh-webdesk-secret": "wrong" })).status, 403);
     const pin = { page: request.id, label: "Sample" };
     const post = body => api.invokeRaw("POST", "/settings", JSON.stringify(body));
-    await post({ trayPlugins: [pin, "fixture-b"] });
     assert.equal((await send(request, headers)).status, 400);
-    await post({ trayPlugins: [{ ...pin, field: "active" }] });
+    await post({ trayPlugins: [pin, "fixture-b"] });
+    assert.equal((await send({ read: true }, headers)).data.states.length, 1);
     for (const body of [{}, { id: "other" }, { enabled: 1 }, { enabled: null }, { url: "/" },
-      { field: "different" }, { enabled: true, revision: undefined }])
+      { field: "different" }, { bundle: undefined }])
       assert.equal((await send(Object.keys(body).length ? { ...request, ...body } : {}, headers)).status, 400);
     assert.equal((await send(request, headers)).status, 200);
     await post({ trayShowPlugins: false });
@@ -156,7 +159,7 @@ describe("HTTP API security, auth, CSRF, and validation", () => {
     await post({ trayShowPlugins: true, trayPlugins: [] });
     assert.equal((await send(request, headers)).status, 400);
     const denied = createApiHarness({ allowAuth: false });
-    for (const endpoint of ["/tray-options", "/tray-pins"])
+    for (const endpoint of ["/tray-options", "/tray-pins", "/tray-targets"])
       assert.equal((await denied.invokeRaw("GET", endpoint, "")).status, 403);
   });
 

@@ -180,6 +180,9 @@ function loadClientModule({
       });
       const custom = handleRequest?.(fetchCalls.at(-1));
       if (custom) return custom;
+      if (url.endsWith("/tray-targets")) return { ok: true, json: async () => ({
+        ok: true, bundles: ["sample", "fixture-b"], matches: [{ page: "section:fixture-b", bundle: "fixture-b" }]
+      }) };
       if (url.endsWith("/tray-options")) return { ok: true, json: async () => ({
         ok: true, forms: [
           { ns: "fixture-b", fields: [{ key: "active", label: "Active" }] },
@@ -271,7 +274,7 @@ function loadClientModule({
 }
 
 describe("Client UI contract (lib/client.js)", () => {
-  it("does not discover pages on load or turn a manually chosen page into a switch", async () => {
+  it("does not discover pages on load or change a bundle while pinning a settings page", async () => {
     const env = loadClientModule();
     let lookupCount = 0, section;
     env.loadedModule.apply({
@@ -295,7 +298,7 @@ describe("Client UI contract (lib/client.js)", () => {
     const [picker] = findNodes(panel, n => n.props?.["aria-label"] === "固定 Panel B");
     await picker.props.onClick();
     assert.deepEqual(env.fetchCalls.at(-1).body, { trayRevision: "rev", trayPlugins: [{ page: "section:fixture-b", label: "Panel B" }] });
-    assert.ok(env.fetchCalls.every(call => /^\/dsh-webdesk\/api\/(state|settings|theme|tray-options)$/.test(call.url)));
+    assert.ok(env.fetchCalls.every(call => /^\/dsh-webdesk\/api\/(state|settings|theme|tray-options|tray-targets)$/.test(call.url)));
   });
 
   it("registers settings.section & icon, uses only .dsh-webdesk-* CSS, reacts to theme/change & locale/change, and preserves system mode", async () => {
@@ -450,10 +453,10 @@ describe("Client UI contract (lib/client.js)", () => {
     assert.deepEqual(env.fetchCalls.at(-1).body, { trayRevision: "rev", trayPlugins: [b, a] });
     await byLabel(await render(), "移除 示例甲").props.onClick();
     assert.deepEqual(env.fetchCalls.at(-1).body, { trayRevision: "rev", trayPlugins: [b] });
-    const switchPicker = byLabel(await render(), "快捷开关 · Tool B");
+    const switchPicker = byLabel(await render(), "启停插件包 · Tool B");
     assert.equal(switchPicker.props.value, "");
-    await switchPicker.props.onChange({ target: { value: "active" } });
-    const enabled = { ...b, label: "Tool B", field: "active" };
+    await switchPicker.props.onChange({ target: { value: "sample" } });
+    const enabled = { ...b, label: "Tool B", bundle: "sample" };
     assert.deepEqual(env.fetchCalls.at(-1).body, { trayRevision: "rev", trayPlugins: [enabled] });
     const tree = await render();
     byLabel(tree, "搜索插件").props.onChange({ target: { value: "panel" } });

@@ -187,8 +187,7 @@ namespace DshWebDesk
                     new Dictionary<string, object> { { "id", "fixture-b" } },
                     new Dictionary<string, object> { { "page", "section:fixture-b" }, { "label", "Pinned page" } } } }
             });
-            Check(config.trayPlugins.SequenceEqual(new[] { "section:fixture-b" }) &&
-                config.TrayFields.Count == 0, "Page became a switch without permission");
+            Check(config.trayPlugins.SequenceEqual(new[] { "section:fixture-b" }), "Invalid legacy pin");
             config.ApplyDictionary(new Dictionary<string, object> {
                 { "trayPlugins", new object[] {
                     new Dictionary<string, object> { { "page", "section:fixture-b" }, { "label", "Tool B" }, { "field", "active" } },
@@ -196,14 +195,14 @@ namespace DshWebDesk
                     new Dictionary<string, object> { { "page", "form:fixture-a" }, { "label", "Tool A" }, { "field", "visible" } }
                 } }
             });
-            Check(config.TrayFields["section:fixture-b"] == "active" && config.TrayPageLabels["section:fixture-b"] == "Tool B", "Field metadata lost");
+            Check(config.TrayPageLabels["section:fixture-b"] == "Tool B", "Page metadata lost");
             Check(config.trayPlugins.SequenceEqual(new[] { "section:fixture-b", "form:fixture-a" }), "Incorrect pin order");
             foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f })
             {
                 var items = WebDeskTrayPopup.CreateMenu(false, true, null, null, null, null);
                 using (var popup = new WebDeskTrayPopup(items, false, scale))
                 {
-                    var rows = config.trayPlugins.Select(id => new TrayPluginRow(id, config.TrayPageLabels[id], config.TrayFields[id]) { Enabled = true }).ToArray();
+                    var rows = config.trayPlugins.Select(id => new TrayPluginRow(id, config.TrayPageLabels[id]) { Enabled = true }).ToArray();
                     int emptyHeight = popup.Height;
                     string changed = "", opened = "";
                     int reads = 0;
@@ -211,7 +210,7 @@ namespace DshWebDesk
                     int onePluginHeight = popup.Height;
                     popup.SetPlugins(new TrayPluginRow[0], row => {}, id => {});
                     Check(popup.Height == emptyHeight && !items.Any(i => i.IconKind == "plugins"), "Hidden plugins left a gap");
-                    popup.SetPlugins(rows, row => changed = row.Id, id => opened = id, row => reads++);
+                    popup.SetPlugins(rows, row => changed = row.Id, id => opened = id, () => reads++);
                     var entry = items.Single(i => i.IconKind == "plugins");
                     var actions = items.Where(i => i.Kind == "action").ToArray();
                     Check(actions.Length == 5 && actions.All(i => i.Plugin == null && i.Bounds.Width == popup.Width) &&
@@ -239,7 +238,7 @@ namespace DshWebDesk
                     hover(popup, entry.Bounds.Top + 8);
                     await Until(() => popup.PluginMenu != null, "Hover failed to open plugin menu");
                     var menu = popup.PluginMenu;
-                    Check(reads == 2 && menu.Items.Count() == 6 && popup.Height == idleHeight, "Bad plugin menu layout");
+                    Check(reads == 1 && menu.Items.Count() == 6 && popup.Height == idleHeight, "Bad plugin menu layout");
                     var screen = new System.Drawing.Rectangle(-1920, -100, 1920, 1080);
                     popup.Location = new System.Drawing.Point(screen.Right - popup.Width - 5, screen.Bottom - popup.Height);
                     popup.PositionPlugins(screen);
@@ -255,7 +254,7 @@ namespace DshWebDesk
                         await Task.Delay(60);
                         hover(menu, 8);
                         await Task.Delay(340);
-                        Check(popup.PluginMenu == menu && reads == 2, "Flyout closed during pointer transfer");
+                        Check(popup.PluginMenu == menu && reads == 1, "Flyout closed during pointer transfer");
                         leave.Invoke(menu, new object[] { EventArgs.Empty });
                         await Until(() => popup.PluginMenu == null, "Pointer leave kept the flyout open");
                         Check(menu.IsDisposed && !popup.IsDisposed, "Dismissal leaked a window or closed the root");
@@ -266,7 +265,7 @@ namespace DshWebDesk
                         Check(popup.PluginMenu == null && !popup.IsDisposed, "Escape did not return to the root");
                         key(Keys.Enter);
                         menu = popup.PluginMenu;
-                        Check(menu != null && reads == 6, "Reopening did not refresh plugins");
+                        Check(menu != null && reads == 3, "Reopening did not refresh plugins");
                     }
                     foreach (var item in menu.Items)
                         Check(menu.ClientRectangle.Contains(item.Bounds) &&
@@ -301,7 +300,6 @@ namespace DshWebDesk
             config.ApplyDictionary(new Dictionary<string, object> {
                 { "trayPlugins", new object[] { pin, pin, new Dictionary<string, object> { { "page", "https://example.org" } } } }
             });
-            Check(config.TrayFields.Count == 0, "Stale controls after unpinning");
             Check(config.trayPlugins.SequenceEqual(new[] { "tab:foo" }) &&
                 config.TrayPageLabels["tab:foo"] == "My plugin", "Invalid page pin");
             var many = Enumerable.Range(1, 9).Select(i => new TrayPluginRow("tab:" + i, "Plugin " + i));
@@ -315,8 +313,8 @@ namespace DshWebDesk
                 var next = menu.Items.Single(item => item.Plugin == null);
                 Check(next.KeepOpen && menu.Items.Count(i => i.Gear) == 8, "Missing plugin pagination");
                 next.OnClick();
-                var page = menu.Items.Single(item => item.Plugin != null && !item.Gear);
-                Check(page.CanClick && !page.Plugin.HasSwitch && !page.KeepOpen && page.Label == "Plugin 9", "Invalid page row");
+                var page = menu.Items.Single(item => item.Plugin != null && !item.Gear && !item.Switch);
+                Check(page.CanClick && !menu.Items.Single(item => item.Switch).CanClick && !page.KeepOpen && page.Label == "Plugin 9", "Invalid page row");
                 page.OnClick();
                 Check(opened == "tab:9", "Page row did not open the plugin");
                 opened = "";
@@ -378,8 +376,8 @@ namespace DshWebDesk
                 popup.Opacity = 0;
                 var work = Screen.PrimaryScreen.WorkingArea;
                 popup.Location = new System.Drawing.Point(work.Left + 20, work.Top + 90);
-                popup.SetPlugins(new[] { new TrayPluginRow("section:fixture-b", "Tool B", "active") { Enabled = true } },
-                    row => {}, id => {}, row => popup.PluginMenu.Opacity = 0);
+                popup.SetPlugins(new[] { new TrayPluginRow("section:fixture-b", "Tool B") { Enabled = true } },
+                    row => {}, id => {}, () => popup.PluginMenu.Opacity = 0);
                 popup.Show();
                 popup.OpenPlugins(false);
                 var menu = popup.PluginMenu;
@@ -413,7 +411,7 @@ namespace DshWebDesk
             // an old list and must review the first change before it can save.
             const string pin = "name => [...document.querySelectorAll('.dsh-webdesk-choices .dsh-webdesk-row')]" +
                 ".find(row => row.querySelector('.dsh-webdesk-row-title')?.textContent === name)?.querySelector('button')";
-            const string pins = "document.querySelector('.dsh-webdesk-pins')?.textContent";
+            const string pins = "[...document.querySelectorAll('.dsh-webdesk-pins .dsh-webdesk-row-title')].map(el => el.textContent)";
             const string first = "(" + pin + ")('fixture-a')";
             const string second = "(" + pin + ")('fixture-b')";
             using (var icon = NativeUi.LoadManagedIcon(iconPath, 32))
@@ -437,6 +435,7 @@ namespace DshWebDesk
                 await view.CoreWebView2.ExecuteScriptAsync(first + ".click()");
                 await ExpectPage(view, pins + "?.includes('fixture-a') && " + pins + "?.includes('fixture-b') && " +
                     "document.querySelectorAll('.dsh-webdesk-pins select:enabled').length === 2 && " +
+                    "[...document.querySelectorAll('.dsh-webdesk-pins select')].every(el => el.title === el.closest('.dsh-webdesk-row').querySelector('.dsh-webdesk-row-title').textContent) && " +
                     "document.querySelector('[role=status]')", "Retry did not preserve both pins");
                 original.Size = original.MinimumSize;
                 view.ZoomFactor = 1.25;

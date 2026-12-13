@@ -66,7 +66,10 @@ namespace DshWebDesk
         }
         private readonly WebDeskTrayPopup _parentMenu;
         private readonly List<TrayPluginRow> _pluginRows = new List<TrayPluginRow>();
-        private Action<TrayPluginRow> _toggle, _readPlugin;
+        private Action<TrayPluginRow> _toggle;
+        private Action _readPlugins;
+        private ToolTip _switchTip;
+        private TrayPluginRow _tipRow;
         private Action<string> _openSettings;
         private Action _manage;
         private bool _showList = true, _showProcesses = true;
@@ -200,7 +203,7 @@ namespace DshWebDesk
         }
 
         public void SetPlugins(IEnumerable<TrayPluginRow> rows, Action<TrayPluginRow> toggle,
-            Action<string> settings, Action<TrayPluginRow> read = null, Action manage = null)
+            Action<string> settings, Action read = null, Action manage = null)
         {
             int bottom = Bottom;
             ClosePlugins();
@@ -210,7 +213,7 @@ namespace DshWebDesk
             _pluginRows.AddRange(rows);
             _toggle = toggle;
             _openSettings = settings;
-            _readPlugin = read;
+            _readPlugins = read;
             _manage = manage;
             _hoverIndex = -1;
             int index = _items.FindIndex(i => i.Kind == "action" && !i.IsTask);
@@ -255,7 +258,7 @@ namespace DshWebDesk
         {
             // Reserve the footer and pagination before laying out high-DPI displays.
             int available = Screen.FromRectangle(Bounds).WorkingArea.Height - S(8 + 7 + 26 + 26);
-            int pageSize = Math.Max(1, Math.Min(8, available / S(37)));
+            int pageSize = Math.Max(1, Math.Min(8, available / S(29)));
             int pages = (_pluginRows.Count + pageSize - 1) / pageSize;
             var items = new List<TrayPopupItem>();
             for (int i = index * pageSize; i < Math.Min(_pluginRows.Count, (index + 1) * pageSize); i++)
@@ -263,8 +266,8 @@ namespace DshWebDesk
                 var row = _pluginRows[i];
                 items.Add(new TrayPopupItem { Kind = "action", Plugin = row, Label = row.Name,
                     IconKind = "plugins", OnClick = () => _openSettings(row.Id) });
-                if (row.HasSwitch) items.Add(new TrayPopupItem { Kind = "action", Plugin = row,
-                    Label = row.Field, Switch = true, KeepOpen = true, OnClick = () => _toggle(row) });
+                items.Add(new TrayPopupItem { Kind = "action", Plugin = row,
+                    Label = row.Name + "启停", Switch = true, KeepOpen = true, OnClick = () => _toggle(row) });
                 items.Add(new TrayPopupItem { Kind = "action", Plugin = row, Gear = true,
                     Label = row.Name + "设置", IconKind = "gear", OnClick = () => _openSettings(row.Id) });
             }
@@ -276,9 +279,10 @@ namespace DshWebDesk
                     menu._items.Clear();
                     menu._items.AddRange(PluginPage((index + 1) % pages));
                     menu._hoverIndex = -1;
+                    menu._tipRow = null;
+                    menu.RefreshSwitches();
                     menu.ComputeLayout();
                     PositionPlugins(Screen.FromRectangle(Bounds).WorkingArea);
-                    ReadVisibleSwitches();
                     if (menu._keyboard) menu.FocusBoundary(false);
                     menu.Invalidate();
                 } });
@@ -291,10 +295,16 @@ namespace DshWebDesk
             return items;
         }
 
-        private void ReadVisibleSwitches()
+        internal void RefreshSwitches()
         {
-            if (_readPlugin == null) return;
-            foreach (var item in PluginMenu._items) if (item.Switch) _readPlugin(item.Plugin);
+            if (_tipRow != null && _switchTip == null)
+                _switchTip = new ToolTip { ShowAlways = true, InitialDelay = 400 };
+            if (_switchTip != null)
+                _switchTip.SetToolTip(this, _tipRow == null ? null : _tipRow.Busy ? "正在同步 DSH 状态" :
+                    !_tipRow.Enabled.HasValue ? "无法匹配可切换的插件包，请在管理插件中检查" :
+                    (_tipRow.Enabled.Value ? "关闭 " : "启用 ") + _tipRow.Bundle);
+            if (_keyboard && CurrentItem != null && CurrentItem.Switch) FocusItem(_hoverIndex);
+            Invalidate();
         }
 
         internal void OpenPlugins(bool keyboard)
@@ -305,7 +315,7 @@ namespace DshWebDesk
             {
                 PluginMenu = new WebDeskTrayPopup(PluginPage(0), _pal.Dark, _dpi, this);
                 PositionPlugins(Screen.FromRectangle(Bounds).WorkingArea);
-                ReadVisibleSwitches();
+                if (_pluginRows.Count > 0 && _readPlugins != null) _readPlugins();
                 if (Visible) PluginMenu.Show(this);
                 if (IsDisposed || PluginMenu == null) return;
                 Invalidate();
@@ -342,6 +352,7 @@ namespace DshWebDesk
         {
             if (disposing)
             {
+                if (_switchTip != null) { _switchTip.Dispose(); _switchTip = null; }
                 if (_pluginDelay != null) { _pluginDelay.Dispose(); _pluginDelay = null; }
                 if (PluginMenu != null) { PluginMenu.Dispose(); PluginMenu = null; }
             }
@@ -407,8 +418,8 @@ namespace DshWebDesk
             {
                 if (item.Plugin != null)
                 {
-                    int gear = width - S(34), split = gear - (item.Plugin.HasSwitch ? S(52) : 0);
-                    int h = S(item.Plugin.HasSwitch ? 37 : 29);
+                    int gear = width - S(34), split = gear - S(46);
+                    int h = S(29);
                     item.Bounds = new Rectangle(item.Gear ? gear : item.Switch ? split : 0, y,
                         item.Gear ? width - gear : item.Switch ? gear - split : split, h);
                     if (item.Gear) y += h;
@@ -547,8 +558,8 @@ namespace DshWebDesk
             _hoverIndex = index;
             var item = CurrentItem;
             AccessibleDescription = item == null ? null : item.Switch
-                ? item.Plugin.Name + " · " + (item.Plugin.FieldLabel ?? item.Plugin.Field) +
-                    (item.Plugin.Enabled == true ? " 已开启" : " 已关闭")
+                ? item.Plugin.Name + (item.Plugin.Busy ? " 正在同步" : !item.Plugin.Enabled.HasValue ? " 开关不可用" :
+                    " · " + item.Plugin.Bundle + (item.Plugin.Enabled.Value ? " 已开启" : " 已关闭"))
                 : item.Label;
             Invalidate();
         }
@@ -590,6 +601,15 @@ namespace DshWebDesk
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (_parentMenu != null)
+            {
+                var hit = _items.Find(i => i.Switch && i.Bounds.Contains(e.Location));
+                if (_tipRow != (hit == null ? null : hit.Plugin))
+                {
+                    _tipRow = hit == null ? null : hit.Plugin;
+                    RefreshSwitches();
+                }
+            }
             int next = HitAction(e.Location);
             if (_parentMenu != null) _parentMenu.SchedulePlugins(true);
             else SchedulePlugins(next >= 0 && _items[next] == _pluginEntry);
@@ -606,6 +626,7 @@ namespace DshWebDesk
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            if (_tipRow != null) { _tipRow = null; RefreshSwitches(); }
             (_parentMenu ?? this).SchedulePlugins(false);
             if (_hoverIndex != -1)
             {
@@ -804,12 +825,7 @@ namespace DshWebDesk
                     }
                     else if (item.Switch)
                     {
-                        if (item.Plugin.Busy || !item.Plugin.Enabled.HasValue)
-                            NativeUi.DrawTextClean(g, item.Plugin.Status ?? "读取中", secFont,
-                                new RectangleF(r.X, r.Y, r.Width - S(5), r.Height), _pal.TextMuted,
-                                StringAlignment.Far, StringAlignment.Center, true);
-                        else
-                            DrawSwitch(g, r.Right - S(12), cy, item.Plugin.Enabled.Value);
+                        DrawSwitch(g, r.X + (r.Width + S(28)) / 2, cy, item.Plugin);
                         continue;
                     }
                     else if (!string.IsNullOrEmpty(item.Secondary))
@@ -824,13 +840,6 @@ namespace DshWebDesk
 
                     int labelX = r.X + (!string.IsNullOrEmpty(item.IconKind) ? textStartX : padX);
                     var labelRect = new RectangleF(labelX, r.Y, Math.Max(0, r.Right - labelX - padX - rightReserve), r.Height);
-                    if (item.Plugin != null && item.Plugin.HasSwitch)
-                    {
-                        labelRect.Height = S(18);
-                        labelRect.Y += S(2);
-                        NativeUi.DrawTextClean(g, item.Plugin.FieldLabel ?? item.Plugin.Field, secFont, new RectangleF(labelX, r.Y + S(19),
-                            labelRect.Width, S(15)), _pal.TextMuted, StringAlignment.Near, StringAlignment.Center, true);
-                    }
                     NativeUi.DrawTextClean(g, item.Label ?? "", itemFont, labelRect, fg,
                         StringAlignment.Near, StringAlignment.Center, true);
                 }
@@ -845,11 +854,26 @@ namespace DshWebDesk
             }
         }
 
-        private void DrawSwitch(Graphics g, int right, float cy, bool enabled)
+        private void DrawSwitch(Graphics g, int right, float cy, TrayPluginRow row)
         {
-            float w = S(27), h = S(15), inset = 2f * _dpi;
-            var track = enabled ? _pal.TextPrimary : (_pal.Dark ? Color.FromArgb(86, 86, 94) : Color.FromArgb(185, 185, 192));
+            float w = S(28), h = S(16), inset = 2f * _dpi;
             var bounds = new RectangleF(right - w, cy - h / 2, w, h);
+            if (!row.Enabled.HasValue || row.Pending)
+            {
+                using (var shape = NativeUi.CreateRoundedRectPath(bounds, h / 2))
+                using (var brush = new SolidBrush(_pal.Border))
+                using (var marker = new SolidBrush(_pal.TextSecondary))
+                {
+                    g.FillPath(brush, shape);
+                    float cx = right - w / 2;
+                    if (row.Pending) for (int i = -1; i <= 1; i++)
+                        g.FillEllipse(marker, cx + i * S(5) - _dpi, cy - _dpi, 2 * _dpi, 2 * _dpi);
+                    else g.FillRectangle(marker, cx - S(4), cy - _dpi, S(8), 2 * _dpi);
+                }
+                return;
+            }
+            bool enabled = row.Enabled.Value;
+            var track = enabled ? _pal.TextPrimary : (_pal.Dark ? Color.FromArgb(96, 96, 104) : Color.FromArgb(174, 174, 182));
             using (var shape = NativeUi.CreateRoundedRectPath(bounds, h / 2))
             using (var brush = new SolidBrush(track))
                 g.FillPath(brush, shape);

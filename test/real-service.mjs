@@ -31,24 +31,32 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
   fs.copyFileSync(path.join(root, "native", "tray.ico"), path.join(pkg, "native", "tray.ico"));
   fs.writeFileSync(path.join(profile, "package.json"), JSON.stringify({
     name: "webdesk-test", private: true,
-    dependencies: { "dsh-webdesk": JSON.parse(fs.readFileSync(path.join(pkg, "package.json"), "utf8")).version },
-    dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-webdesk"] } }
+    dependencies: { "fixture-a": "1.0.0", "fixture-b": "1.0.0", "dsh-webdesk": JSON.parse(fs.readFileSync(path.join(pkg, "package.json"), "utf8")).version },
+    dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-webdesk", "fixture-a", "fixture-b"] } }
   }));
   // Disposable DSH entries declare ordinary live settings, with no tray-specific code.
   const schema = createRequire(cli).resolve("@deepseek-ai/schemastery");
   for (const name of ["fixture-a", "fixture-b", "fixture-form"]) {
     const folder = path.join(profile, "node_modules", name);
     fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name, version: "1.0.0", main: "index.cjs" }));
+    fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name, version: "1.0.0", main: "index.cjs",
+      dsh: { manifestVersion: 1, bundle: { patch: "./cordis.patch.yml" } } }));
     fs.writeFileSync(path.join(folder, "index.cjs"), `
       const z = require(${JSON.stringify(schema)});
       exports.Config = z.object({
         active: z.boolean().default(${name === "fixture-b"}).volatile(),
         mode: z.union(["simple", "detail"]).default("simple").volatile()
       });
-      exports.apply = () => {};
+      exports.apply = ctx => {
+        const log = ${JSON.stringify(path.join(home, name + "-"))} + process.pid + ".txt";
+        const record = state => require("node:fs").appendFileSync(log, state);
+        ctx.effect(() => { record("1"); return () => record("0"); });
+      };
     `);
-    fs.appendFileSync(path.join(pkg, "cordis.patch.yml"), `\n    - id: ${name}\n      name: '${name}'\n`);
+    const rowId = name === "fixture-b" ? "fixture-control" : name;
+    if (name !== "fixture-form") fs.writeFileSync(path.join(folder, "cordis.patch.yml"),
+      "- insert:\n    - id: " + rowId + "\n      name: " + name + "\n");
+    else fs.appendFileSync(path.join(pkg, "cordis.patch.yml"), `\n    - id: ${name}\n      name: '${name}'\n`);
   }
   const client = path.join(pkg, "lib", "client.js");
   const select = "wctx.uiWorkspace.openSession(data.id);";
@@ -178,7 +186,7 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
     const secondPort = next.address().port;
     await new Promise(resolve => next.close(resolve));
     fs.writeFileSync(path.join(runtime, "settings.json"), JSON.stringify({ port: secondPort, silentStart: "always",
-      notifyEnabled: false, trayPlugins: ["fixture-a", "fixture-b"].map(id => ({ page: "section:" + id, label: id, field: "active" })) }));
+      notifyEnabled: false, trayPlugins: ["fixture-a", "fixture-control"].map(id => ({ page: "section:" + id, label: id })) }));
     const previous = log().length;
     tray = spawn(exe, ["--no-open"], opts);
     await until(() => /已就绪|ERROR/.test(log().slice(previous)), "WebDesk did not start its own backend");
@@ -191,9 +199,13 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
     const trayResult = () => log().slice(previous).match(/\[PROBE\] tray plugins (.+)/)?.[1];
     await until(trayResult, "Missing tray plugin result");
     assert.equal(trayResult(), "OK");
-    t.diagnostic("Both tray plugin switches worked through DSH without opening a WebView");
     const owned = pids()[1];
     assert.ok(alive(owned));
+    for (const name of ["fixture-a", "fixture-b"]) {
+      const activity = fs.readFileSync(path.join(home, name + "-" + owned + ".txt"), "utf8");
+      assert.equal(activity, "101", name + " must load, unload and load again");
+    }
+    t.diagnostic("Both tray bundle switches unloaded and restored DSH bundles without opening a WebView");
     signal("--no-open");
     signal("--release");
     assert.deepEqual(pids(), [server.pid, owned]);
