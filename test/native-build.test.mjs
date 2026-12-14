@@ -234,7 +234,12 @@ describe("Native C# build and Windows lifecycle", { skip: process.platform !== "
           const context = fs.readFileSync(contextPath, "utf8");
           const local = "var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);";
           assert.ok(context.includes(local));
-          fs.writeFileSync(contextStub, context.replace(local, "var local = runtimeDir;"));
+          const resolveCli = "var dshBinJs = ResolveDshBinJs(dshCmd);";
+          assert.ok(context.includes(resolveCli));
+          // Both the terminal and the tray must exercise the selected host,
+          // even when another DSH is installed globally.
+          fs.writeFileSync(contextStub, context.replace(local, "var local = runtimeDir;")
+            .replace(resolveCli, 'var dshBinJs = Environment.GetEnvironmentVariable("DSH_WEBDESK_TEST_CLI");'));
           const windowPath = path.join(NATIVE_DIR, "MainWebWindow.cs");
           const windowStub = path.join(tmpDir, "TestWindow.cs");
           const windowSource = fs.readFileSync(windowPath, "utf8");

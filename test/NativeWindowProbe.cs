@@ -191,6 +191,13 @@ namespace DshWebDesk
                     new Dictionary<string, object> { { "page", "section:fixture-b" }, { "label", "Pinned page" } } } }
             });
             Check(config.trayPlugins.SequenceEqual(new[] { "section:fixture-b" }), "Invalid legacy pin");
+            var keys = new[] { "plugin:fixture-a", "bundle:@fixture/sample", "row:fixture-b#fixture-control",
+                "group:notifications#fixture-inbox", "tab:fixture-tab" };
+            config.ApplyDictionary(new Dictionary<string, object> {
+                { "trayPlugins", keys.Concat(new[] { "group:#invalid", "row:missing", "row:a#b#c" })
+                    .Select(key => new Dictionary<string, object> { { "page", key } }).ToArray() }
+            });
+            Check(config.trayPlugins.SequenceEqual(keys), "Lost or malformed plugin page keys");
             config.ApplyDictionary(new Dictionary<string, object> {
                 { "trayPlugins", new object[] {
                     new Dictionary<string, object> { { "page", "section:fixture-b" }, { "label", "Tool B" }, { "field", "active" } },
@@ -613,11 +620,16 @@ namespace DshWebDesk
                         Check(selected, "Workspace did not select the requested session");
                         if (!fixture && cycle == 0)
                         {
-                            await CheckPluginWindow(dataDir, service, "tab:fixture-tab", true);
+                            await CheckPluginWindow(dataDir, service, "plugin:fixture-a", true);
+                            await CheckPluginWindow(dataDir, service, "row:fixture-b#fixture-control", true);
+                            bool oldTabs = await core.ExecuteScriptAsync("window.webdeskTestSlot('settings.plugins.tab')") == "true";
+                            string extra = oldTabs ? "tab:fixture-tab" : "group:notifications#fixture-inbox";
+                            await CheckPluginWindow(dataDir, service, extra, true);
+                            await CheckPluginWindow(dataDir, service, "bundle:fixture-a", true);
                             await CheckBottomPanelButton(view, false);
                             Check(await core.ExecuteScriptAsync(
                                 "window.webdeskTestSelected === '" + desired + "' && !window.__webdeskPluginPage && " +
-                                "localStorage.getItem('test-page') === 'tab:fixture-tab' && !document.querySelector('[data-webdesk-page],[data-modal=settings]')")
+                                "localStorage.getItem('test-page') === 'bundle:fixture-a' && !document.querySelector('[data-webdesk-page],[data-modal=settings]')")
                                 == "true", "Plugin tab disturbed the original session or lost shared storage");
                         }
                         if (!fixture)

@@ -329,7 +329,12 @@ describe("Client UI contract (lib/client.js)", () => {
             page("fixture-b", "Tool B"), page("fixture-panel", () => "Example panel"),
             page("dsh-webdesk", "WebDesk"), page("composite", "Composite", { child: {} })
           ] : name === "settings.plugins.tab" ? [page("third-party", "Third-party tab"), page("all", "All plugins")] :
-            [page("single", "Preference"), page("duplicate", "First"), page("duplicate", "Second")];
+            name === "settings.general.item" ? [page("single", "Preference"), page("duplicate", "First"), page("duplicate", "Second")] :
+            name === "settings.general.group" ? [page("custom", "Custom", { "settings.general.group.custom.item": {} })] :
+            name === "settings.general.group.custom.item" ? [page("single", "Grouped preference")] :
+            name === "plugins.item" ? [page("example", "Built-in page")] :
+            name === "plugins.bundle.config" ? [{ options: { key: "@fixture/pkg" }, component: () => null }] :
+            name === "plugins.row.config" ? [{ options: { key: "@fixture/pkg#test-row" }, component: () => null }] : [];
         },
         inject(_slotName, fn) {
           fn();
@@ -443,7 +448,8 @@ describe("Client UI contract (lib/client.js)", () => {
     assert.ok(!env.fetchCalls.some(call => call.url.endsWith("/tray-options")));
     findNodes(treeZh, n => n.type === "button" && collectText(n) === "管理插件")[0].props.onClick();
     const picker = await render();
-    for (const title of ["Example panel", "Third-party tab", "Preference", "fixture-auto"])
+    for (const title of ["Example panel", "Third-party tab", "Preference", "fixture-auto",
+      "Grouped preference", "Built-in page", "@fixture/pkg", "test-row"])
       assert.ok(byLabel(picker, "固定 " + title));
     for (const title of ["First", "Second", "Composite", "WebDesk", "All plugins", "Tool B"])
       assert.ok(!byLabel(picker, "固定 " + title));

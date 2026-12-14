@@ -110,6 +110,18 @@ function hostTest(pins = [page], rows = [bundle("alpha")]) {
 const read = { read: true };
 const disable = { id: page.page, bundle: "alpha", enabled: false };
 
+test("preserves DSH 0.3 configuration identities and binds a keyed page only to its own package", async () => {
+  const keys = ["bundle:@fixture/pkg", "row:@fixture/pkg#box", "plugin:alpha", "group:notifications#alpha"];
+  const bad = ["row:box", "row:x#box#other", "row:#box", "bundle:dsh-webdesk", "group:#other", "group:bad id#id"];
+  const { tray, rows, config } = hostTest([...keys, ...bad].map(page => ({ page })),
+    [bundle("@fixture/pkg"), bundle("box"), bundle("alpha")]);
+  assert.deepEqual(config.trayPlugins.map(p => p.page), keys);
+  const status = await tray.control(read);
+  assert.deepEqual(status.states.map(s => s.bundle), ["@fixture/pkg", "@fixture/pkg", "alpha", "alpha"]);
+  rows.shift();
+  assert.deepEqual((await tray.control(read)).states.slice(0, 2), [{ id: keys[0] }, { id: keys[1] }]);
+});
+
 test("one host inventory powers all capsule switches without reading plugin settings", async () => {
   const { tray, manager, changes } = hostTest([
     { ...page, field: "active" }, { page: "tab:custom", bundle: "alpha" }, { page: "section:beta-settings" },

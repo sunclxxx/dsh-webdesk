@@ -6,7 +6,31 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { serveWebBridge } from "../lib/web-bridge.js";
+import { localWebEntry, serveWebBridge } from "../lib/web-bridge.js";
+
+it("asks the scoped DSH WebServer for a fresh local browser entry and preserves legacy Connection support", () => {
+  const origin = "http://127.0.0.1:3080";
+  let count = 0;
+  const ctx = {
+    webServer: {}, connection: {},
+    emit(subject, name, baseUrl, entries) {
+      assert.equal(subject, this.webServer);
+      assert.equal(name, "webserver/entry-url");
+      assert.equal(baseUrl, origin);
+      entries.push({ open: false, url: origin + "/unavailable" },
+        { open: true, url: "invalid" }, { open: true, url: origin + "0/" },
+        { open: true, url: "http://external.example:3080/" },
+        { open: true, url: "http://user@127.0.0.1:3080/" });
+      if (++count < 3) entries.push({ open: true, label: "dsh web", url: origin + "/?token=" + count });
+    }
+  };
+  assert.equal(localWebEntry(ctx, origin), origin + "/?token=1");
+  assert.equal(localWebEntry(ctx, origin), origin + "/?token=2");
+  assert.equal(localWebEntry(ctx, origin), null);
+  ctx.connection.authenticatedUrl = base => base + "/?token=legacy";
+  assert.equal(localWebEntry(ctx, origin), origin + "/?token=legacy");
+  assert.equal(count, 3);
+});
 
 it("offers the desktop connection only for local web profiles", () => {
   for (const origin of ["https://example.org:3080", "http://0.0.0.0:3080", "ftp://localhost:3080"]) {

@@ -121,7 +121,7 @@ function createMockPlugin({
       if (deps.includes("webServer")) {
         cb({
           connection: {
-            admit: () => (authAllowed ? {} : { rejection: "unauthorized" })
+            admit: () => (authAllowed ? { peer: { principal: { kind: "owner" } } } : { rejection: "unauthorized" })
           },
           webServer: {
             register(route) {

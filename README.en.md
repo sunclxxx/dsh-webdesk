@@ -8,7 +8,9 @@ DSH WebDesk brings the DeepSeek Harness Web UI into a dedicated Windows desktop 
 
 ## Installation and upgrade
 
-Use Windows 10 or 11 x64, the WebView2 Runtime, the 64-bit .NET Framework compiler, Node.js 20 or later, and a global installation of `@deepseek-ai/dsh`. The first build verifies the WebView2 SDK files and downloads a pinned version from NuGet if needed.
+Use Windows 10 or 11 x64, the WebView2 Runtime, the 64-bit .NET Framework compiler and a global installation of `@deepseek-ai/dsh`. WebDesk requires Node.js 20 or later. Your Node.js version must also satisfy DSH's requirements. For example, DSH 0.3.0-rc.2 requires `^24.22.3 || >=26.13.1`. The first build verifies the WebView2 SDK files and downloads a pinned version from NuGet if needed.
+
+WebDesk 2.6.0 was tested with DSH 0.3.0-rc.2 and 0.2.2-rc.5. Save your work, let tasks finish and exit the tray before upgrading. Restart the backend and tray to load the update. Pins, window sizes and notification preferences are preserved.
 
 The [GitHub repository](https://github.com/sunclxxx/dsh-webdesk), package and CLI use the name `dsh-webdesk`.
 
@@ -83,9 +85,9 @@ Disabling a bundle can interrupt active work. DSH has no common signal for curre
 
 If another window on the same service has changed your pins, the manager shows the updated list. Review it and retry your edit. If quick forms fail to load, choose **Retry**. Standalone settings pages remain available.
 
-Supported DSH contributions include independent settings sections, plugin tabs and labeled preferences. Public live forms can also provide top-level booleans and fixed choices when DSH permits form generation. Switches use DSH Plugin Manager. Plugins need no WebDesk-specific integration. WebDesk never edits their files directly.
+Supported DSH contributions include settings sections, built-in plugin pages, bundle and row configuration pages, and labeled preferences in General and its groups. Public live forms can also provide top-level booleans and fixed choices when DSH permits form generation. Switches use DSH Plugin Manager. Plugins need no WebDesk-specific integration. WebDesk never edits their files directly.
 
-Pages requiring their parent container or child slots may be unavailable. Plugins with no supported DSH entry cannot be pinned. An unavailable switch still leaves access to the original settings page.
+DSH 0.3 removed legacy plugin tabs. They remain available on older hosts. If a tab pin becomes unavailable after an upgrade, pin its new page in **Manage plugins** and remove the old pin. WebDesk never redirects a pin to a similarly named page. Pages that depend on a specific parent container may require the full UI. An unavailable switch still leaves access to the original settings page.
 
 ### Return to a session
 

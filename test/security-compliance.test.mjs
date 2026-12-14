@@ -72,7 +72,7 @@ function createApiHarness({ allowAuth = true, ipcSecret = "sec-test-secret-token
       if (deps.includes("webServer")) {
         cb({
           connection: {
-            admit: () => (authAllowed ? {} : { rejection: "unauthorized" })
+            admit: () => (authAllowed ? { peer: { principal: { kind: "owner" } } } : { rejection: "unauthorized" })
           },
           webServer: {
             register(route) {
@@ -92,7 +92,7 @@ function createApiHarness({ allowAuth = true, ipcSecret = "sec-test-secret-token
 
   apply(mockCtx);
 
-  async function invokeRaw(method, subPath, rawBody, headers = {}) {
+  async function invokeRaw(method, subPath, rawBody, headers = {}, peer) {
     const req = new EventEmitter();
     req.method = method;
     req.url = `/dsh-webdesk/api${subPath}`;
@@ -110,7 +110,7 @@ function createApiHarness({ allowAuth = true, ipcSecret = "sec-test-secret-token
         rawOut += chunk || "";
       }
     };
-    const promise = registeredRoute.handler(req, res);
+    const promise = registeredRoute.handler(req, res, peer);
     if (rawBody !== undefined) {
       req.emit("data", Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody), "utf8"));
     }
@@ -125,6 +125,7 @@ function createApiHarness({ allowAuth = true, ipcSecret = "sec-test-secret-token
 
   return {
     getHandler: () => registeredRoute.handler,
+    auth: registeredRoute.auth,
     setAuthAllowed(v) {
       authAllowed = v;
     },
@@ -136,6 +137,38 @@ describe("HTTP API security, auth, CSRF, and validation", () => {
   beforeEach(() => {
     fs.rmSync(tmpHome, { recursive: true, force: true });
     fs.mkdirSync(tmpHome, { recursive: true });
+  });
+
+  it("keeps DSH owner admission on browser routes and limits native admission to authenticated POST callbacks", async () => {
+    const api = createApiHarness();
+    const native = { "x-dsh-webdesk-secret": "sec-test-secret-token" };
+    const policy = (path, headers, method = "POST", transport = "http") => api.auth({
+      method, headers, transport, url: new URL("/dsh-webdesk/api" + path, "http://localhost")
+    });
+    for (const endpoint of ["/decision", "/tray-plugin"]) {
+      assert.equal(policy(endpoint, native), "anonymous");
+      assert.equal(policy(endpoint, new Headers(native)), "anonymous");
+      assert.equal(policy(endpoint, native, "GET"), "required");
+      assert.equal(policy(endpoint, native, "POST", "upgrade"), "required");
+      assert.equal(policy(endpoint + "/extra", native), "required");
+      for (const value of ["", "wrong", [native["x-dsh-webdesk-secret"]]])
+        assert.equal(policy(endpoint, { "x-dsh-webdesk-secret": value }), "deny");
+    }
+    assert.equal(policy("/decision", {}), "required");
+    assert.equal(policy("/tray-plugin", {}), "deny");
+    for (const path of ["/settings", "/action", "/shortcut", "/state"])
+      assert.equal(policy(path, native), "required");
+    const call = peer => api.invokeRaw("GET", "/tray-pins", undefined, {}, peer);
+    const owner = { principal: { kind: "owner" } };
+    assert.equal((await call({ principal: { kind: "viewer" } })).status, 403);
+    assert.equal((await call({ ...owner, signal: AbortSignal.abort() })).status, 403);
+    assert.equal((await call({})).status, 403);
+    api.setAuthAllowed(false);
+    assert.equal((await call(owner)).status, 200);
+    assert.equal((await api.invokeRaw("POST", "/settings", "{}", native)).status, 403);
+    assert.equal((await api.invokeRaw("POST", "/decision", "{}", {
+      origin: "https://example.org", host: "127.0.0.1:3080"
+    }, owner)).status, 403);
   });
 
   it("only accepts pinned plugin IDs and boolean changes from the native tray", async () => {

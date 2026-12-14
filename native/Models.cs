@@ -212,7 +212,9 @@ namespace DshWebDesk
                     object raw;
                     if (pin == null || !pin.TryGetValue("page", out raw)) continue;
                     string id = raw as string;
-                    if (id == null || ids.Contains(id) || !Regex.IsMatch(id, @"^(section|tab|item|form):[^\s\x00-\x1f\x7f]{1,128}\z") ||
+                    if (id == null || ids.Contains(id) || !Regex.IsMatch(id,
+                        @"\A(?:(?:section|tab|item|form|plugin):[^\s\x00-\x1f\x7f]{1,128}|" +
+                        @"bundle:[\w@./-]{1,214}|(?:row:[\w@./-]{1,214}|group:[\w.-]{1,128})#[^\s\x00-\x1f\x7f:#]{1,128})\z") ||
                         id == "section:plugins" || id == "section:dsh-webdesk" || id == "form:dsh-webdesk" ||
                         id == "section:general" || id == "section:models" || id == "section:agent-presets" || id == "tab:all") continue;
                     var label = pin.TryGetValue("label", out raw) ? raw as string : null;

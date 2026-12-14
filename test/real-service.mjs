@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
 async function until(predicate, message) {
@@ -16,6 +17,47 @@ async function until(predicate, message) {
 
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+// Use only the disposable profile's pipe. A preview exercises the real HTTP
+// admission path and receipt without asking a model or posting a system toast.
+async function checkTrayDecision(bridge, origin, cookie) {
+  const { pipe, key } = JSON.parse(fs.readFileSync(bridge, "utf8"));
+  const socket = net.createConnection("\\\\.\\pipe\\" + pipe);
+  const lines = createInterface({ input: socket });
+  let welcome, requestId;
+  lines.on("line", line => {
+    if (!welcome) welcome = JSON.parse(line);
+    else if (line.startsWith("__DSH_WEBDESK_NOTIFY__ ")) {
+      const data = JSON.parse(line.slice(line.indexOf(" ") + 1));
+      if (data.kind === "approval") requestId = data.requestId;
+    }
+  });
+  const post = (path, body, headers) => fetch(origin + "/dsh-webdesk/api/" + path, {
+    method: "POST", headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(5000)
+  });
+  try {
+    socket.write(key);
+    await until(() => welcome, "Missing isolated tray handshake");
+    assert.ok(new URL(welcome.url).origin === origin);
+    const native = { "x-dsh-webdesk-secret": welcome.secret };
+    const invalid = { "x-dsh-webdesk-secret": "wrong", cookie, origin };
+    const blocked = await post("test-notify", { kind: "approval" }, native);
+    assert.ok([401, 403].includes(blocked.status));
+    const preview = await post("test-notify", { kind: "approval" }, { cookie, origin });
+    assert.equal((await preview.json()).delivered, true);
+    await until(() => requestId, "No approval preview on the isolated pipe");
+    const decision = { requestId, decision: "reject" };
+    assert.equal((await post("decision", decision, invalid)).status, 403);
+    const receipt = await post("decision", decision, native);
+    assert.equal(receipt.status, 200);
+    assert.deepEqual(await receipt.json(), { ok: true, resolved: true, decision: "reject" });
+    return native;
+  } finally {
+    lines.close();
+    socket.destroy();
+  }
 }
 
 // Run only against a disposable DSH_HOME. Use a real local DSH distribution,
@@ -62,21 +104,43 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
   const select = "wctx.uiWorkspace.openSession(data.id);";
   const code = fs.readFileSync(client, "utf8");
   assert.ok(code.includes(select));
-  // Test both slot types, arbitrary IDs and injected props on real DSH without
-  // activating audio, hotkeys or any third-party backend.
+  // Fixtures use host slots only. 0.3 replaced the old tab slot with the
+  // plugin manager's pages and introduced grouped General preferences.
   const settings = `
       for (const [name, id, key] of [
         ["settings.section", "fixture-a", "section:fixture-a"],
         ["settings.section", "fixture-b", "section:fixture-b"],
         ["settings.section", "fixture-third", "section:fixture-third"],
         ["settings.plugins.tab", "fixture-tab", "tab:fixture-tab"],
-        ["settings.general.item", "fixture-item", "item:fixture-item"]
+        ["settings.general.item", "fixture-item", "item:fixture-item"],
+        ["settings.general.group.notifications.item", "fixture-inbox", "group:notifications#fixture-inbox"]
       ]) {
         ctx.slots.inject(name, () => ctx.slots.register(
-          { name, id, order: 91, label: () => id, inject: () => ({ pageKey: key }) },
+          { name, id, order: 91, label: () => id, inject: () => ({ pageKey: key }),
+            ...(id === "fixture-third" && ctx.slots.factory?.("settings.section.view")
+              ? { children: { "fixture.detail": { kind: "single", scope: "root" } } } : {}) },
           ({ pageKey, close }) => h("button", {
             id: "test-" + pageKey, onClick: () => { localStorage.setItem("test-page", pageKey); close(); }
           }, id)
+        ));
+      }
+      window.webdeskTestSlot = name => !!ctx.slots.spec(name);
+      for (const [name, identity, pageKey] of [
+        ["plugins.item", { id: "fixture-a", label: "Fixture config", order: 92 }, "plugin:fixture-a"],
+        ["plugins.bundle.config", { key: "fixture-a" }, "bundle:fixture-a"],
+        ["plugins.row.config", { key: "fixture-b#fixture-control" }, "row:fixture-b#fixture-control"]
+      ]) {
+        ctx.slots.inject(name, () => ctx.slots.register(
+          { name, ...identity, inject: () => ({ pageKey }) },
+          ({ pageKey, view, form }) => {
+            if (view !== "page") return null;
+            if (name === "plugins.bundle.config" ? form !== undefined :
+                form?.state?.status !== "ready" || typeof form.mutate !== "function") return null;
+            return h("button", { id: "test-" + pageKey, onClick: () => {
+              localStorage.setItem("test-page", pageKey);
+              window.chrome.webview.postMessage("webdesk.page.close");
+            } }, pageKey);
+          }
         ));
       }
   `;
@@ -127,7 +191,7 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
   const logPath = path.join(runtime, "dsh-webdesk.log");
   const log = () => fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
   fs.writeFileSync(path.join(runtime, "settings.json"), JSON.stringify({ port, silentStart: "always" }));
-  const env = { ...process.env, DSH_HOME: home };
+  const env = { ...process.env, DSH_HOME: home, DSH_WEBDESK_TEST_CLI: path.resolve(cli) };
   delete env.DSH_WEBDESK_LAUNCHER;
   delete env.DSH_WEBDESK_IPC_SECRET;
   const opts = { env, cwd: home, windowsHide: true, stdio: "ignore" };
@@ -173,6 +237,13 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
     assert.equal((await state()).attached, false);
     assert.equal(server.exitCode, null);
     t.diagnostic("One terminal backend remained responsive after the tray disconnected");
+    const previousSecret = await checkTrayDecision(bridge, origin, cookie);
+    assert.equal((await state()).attached, false);
+    const expired = await fetch(origin + "/dsh-webdesk/api/decision", {
+      method: "POST", headers: previousSecret, body: "{}"
+    });
+    assert.equal(expired.status, 403);
+    t.diagnostic("Verified owner-only preview, cookie-free tray rejection and credential expiry on disconnect");
     await until(() => fs.existsSync(readySessions), "No session creation callbacks");
     assert.equal(fs.readFileSync(readySessions, "utf8"), "ready");
     await measure(address);
@@ -186,7 +257,8 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
     const secondPort = next.address().port;
     await new Promise(resolve => next.close(resolve));
     fs.writeFileSync(path.join(runtime, "settings.json"), JSON.stringify({ port: secondPort, silentStart: "always",
-      notifyEnabled: false, trayPlugins: ["fixture-a", "fixture-control"].map(id => ({ page: "section:" + id, label: id })) }));
+      notifyEnabled: false, trayPlugins: [{ page: "bundle:fixture-a", label: "Fixture A" },
+        { page: "row:fixture-b#fixture-control", label: "Fixture B" }] }));
     const previous = log().length;
     tray = spawn(exe, ["--no-open"], opts);
     await until(() => /已就绪|ERROR/.test(log().slice(previous)), "WebDesk did not start its own backend");
