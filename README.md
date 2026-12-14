@@ -4,6 +4,8 @@
 
 **DSH WebDesk 将 DeepSeek Harness 的 Web UI 放进独立的 Windows 桌面窗口。** 从开始菜单启动时，WebDesk 会在后台运行 dsh，平时只显示窗口和托盘图标。点击右上角的 × 可以释放网页占用的内存，后台任务和审批通知继续工作。
 
+**AI 生成声明**　本项目代码由 AI 生成，用户负责提出想法（idea）并审核代码。
+
 ## 安装与升级
 
 需要 Windows 10 或 11 x64、WebView2 Runtime、系统 64 位 .NET Framework 编译器、Node.js 20 或更高版本，以及全局安装的 `@deepseek-ai/dsh`。首次构建会校验本机的 WebView2 SDK 文件，缺失或不匹配时从 NuGet 下载指定版本。
