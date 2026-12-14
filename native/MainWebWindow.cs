@@ -26,6 +26,9 @@ namespace DshWebDesk
         private static extern bool IsIconic(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         [StructLayout(LayoutKind.Sequential)]
@@ -69,6 +72,7 @@ namespace DshWebDesk
         private IntPtr _hSmallIcon;
         private IntPtr _hBigIcon;
         private bool _allowClose;
+        private bool _hiddenCheckQueued;
         private bool _webViewReady;
         private bool _initStarted;
         private bool _isWindowActive = true;
@@ -461,6 +465,19 @@ namespace DshWebDesk
                 return;
             }
 
+            // A native hide does not always change Form.Visible. Recheck after
+            // the current message so a transient hide/show keeps the editor.
+            if (m.Msg == WM_WINDOWPOSCHANGED && PluginPageId != null && !_hiddenCheckQueued &&
+                !_allowClose && !Disposing && IsHandleCreated && !IsWindowVisible(Handle))
+            {
+                _hiddenCheckQueued = true;
+                BeginInvoke(new Action(() =>
+                {
+                    _hiddenCheckQueued = false;
+                    CloseIfHiddenSettings();
+                }));
+            }
+
             if (m.Msg == WM_WINDOWPOSCHANGED && IsHandleCreated && Visible)
             {
                 if (IsIconic(Handle))
@@ -789,6 +806,13 @@ namespace DshWebDesk
                 _log("[WARN] 无法保存窗口位置: " + ex.Message);
                 try { File.Delete(temp); } catch { }
             }
+        }
+
+        internal void CloseIfHiddenSettings()
+        {
+            if (PluginPageId == null || _allowClose || IsDisposed || Disposing || !IsHandleCreated ||
+                RecreatingHandle || WindowState == FormWindowState.Minimized || IsIconic(Handle)) return;
+            if (!Visible || !IsWindowVisible(Handle)) ForceClose();
         }
 
         public void ForceClose()

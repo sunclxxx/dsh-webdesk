@@ -227,7 +227,23 @@ describe("Native C# build and Windows lifecycle", { skip: process.platform !== "
                     WriteLog("[PROBE] scoped metrics ready");
                     ProbeTrayPlugins();
                 }`));
-          const substitutions = new Map([[toastPath, stub], [metricsPath, metricsStub]]);
+          // Exercise real main/settings WebViews with a disposable browser profile.
+          // Keep the test windows transparent and off the taskbar.
+          const contextPath = path.join(NATIVE_DIR, "TrayAppContext.cs");
+          const contextStub = path.join(tmpDir, "TestContext.cs");
+          const context = fs.readFileSync(contextPath, "utf8");
+          const local = "var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);";
+          assert.ok(context.includes(local));
+          fs.writeFileSync(contextStub, context.replace(local, "var local = runtimeDir;"));
+          const windowPath = path.join(NATIVE_DIR, "MainWebWindow.cs");
+          const windowStub = path.join(tmpDir, "TestWindow.cs");
+          const windowSource = fs.readFileSync(windowPath, "utf8");
+          assert.ok(windowSource.includes("if (!Visible) Show();"));
+          fs.writeFileSync(windowStub, windowSource
+            .replace("if (!Visible) Show();", "ShowInTaskbar = false; Opacity = 0; if (!Visible) Show();")
+            .replace(/Activate\(\);\s*NativeUi\.SetForegroundWindow\(Handle\);/, ""));
+          const substitutions = new Map([[toastPath, stub], [metricsPath, metricsStub],
+            [contextPath, contextStub], [windowPath, windowStub]]);
           execFileSync(cscPath, [...cscArgs.map(a => substitutions.get(a) ?? a),
             path.join(__dirname, "TrayPluginProbe.cs")], { windowsHide: true });
           await testServices(t, { root: REPO_ROOT, home: tmpDshHome, exe: tmpExe,

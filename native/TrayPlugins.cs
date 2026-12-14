@@ -54,14 +54,14 @@ namespace DshWebDesk
 
         private void ClosePluginWindow()
         {
-            if (_pluginWindow != null && !_pluginWindow.IsDisposed) _pluginWindow.ForceClose();
+            if (HasPluginWindow) _pluginWindow.ForceClose();
             _pluginWindow = null;
         }
 
         private void OpenTraySettings(string id)
         {
             if (!_isReady || !_settings.trayShowPlugins || (id != ManagePlugins && !_settings.TrayPageLabels.ContainsKey(id))) return;
-            if (_pluginWindow != null && !_pluginWindow.IsDisposed && _pluginWindow.PluginPageId == id)
+            if (HasPluginWindow && _pluginWindow.PluginPageId == id)
             {
                 _pluginWindow.RestoreAndFocus();
                 return;
@@ -73,8 +73,9 @@ namespace DshWebDesk
             _pluginWindow = window;
             window.FormClosed += (s, e) =>
             {
-                if (ReferenceEquals(_pluginWindow, window)) _pluginWindow = null;
-                if (!_isExiting) SampleMemory();
+                if (!ReferenceEquals(_pluginWindow, window)) return;
+                _pluginWindow = null;
+                FrontendClosed();
             };
             window.BrowserFailed += () =>
             {

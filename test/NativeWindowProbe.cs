@@ -15,6 +15,9 @@ namespace DshWebDesk
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hwnd, int show);
+
         private static void Check(bool condition, string message)
         {
             if (!condition) throw new InvalidOperationException(message);
@@ -519,9 +522,11 @@ namespace DshWebDesk
                     }
                     Check(selected, "Form choice failed to update through the DSH form");
                 }
-                if (manager || form) window.ForceClose();
+                if (manager) ShowWindow(window.Handle, 0); // Native SW_HIDE, no Form.Close() or managed Hide().
+                else if (form) window.ForceClose();
                 else await core.ExecuteScriptAsync("document.getElementById('test-" + id + "').click()");
                 await Until(() => window.IsDisposed && (shared || pids.All(HasExited)), "Settings browser was not released");
+                if (manager) Console.WriteLine("Verified native hide released the standalone settings window and browser processes");
             }
         }
 

@@ -168,6 +168,22 @@ namespace DshWebDesk
             NativeUi.ApplyPopupChrome(Handle, _pal.Dark, _pal.Border);
         }
 
+        private static string ReleaseLabel(bool available)
+        {
+            return available ? "休眠界面" : "界面已休眠";
+        }
+
+        internal void SetReleaseState(bool available, bool includesSettings)
+        {
+            var item = _items.Find(i => i.IconKind == "hibernate");
+            if (item == null) return;
+            item.Secondary = includesSettings ? "将关闭设置页" : null;
+            if (item.Enabled == available) return;
+            item.Enabled = available;
+            item.Label = ReleaseLabel(available);
+            if (!available && _keyboard && CurrentItem == item) FocusBoundary(false);
+        }
+
         public static List<TrayPopupItem> CreateMenu(bool hasWindow, bool attached,
             Action release, Action restart, Action log, Action exit)
         {
@@ -175,7 +191,7 @@ namespace DshWebDesk
                 new TrayPopupItem { Kind = "header" },
                 new TrayPopupItem { Kind = "metrics" },
                 new TrayPopupItem { Kind = "statsRule" },
-                new TrayPopupItem { Kind = "action", IconKind = "hibernate", Label = hasWindow ? "休眠界面" : "界面已休眠", Enabled = hasWindow, OnClick = release },
+                new TrayPopupItem { Kind = "action", IconKind = "hibernate", Label = ReleaseLabel(hasWindow), Enabled = hasWindow, OnClick = release },
                 new TrayPopupItem { Kind = "action", IconKind = "restart", Label = attached ? "终端管理中" : "重启服务", Enabled = !attached, OnClick = restart },
                 new TrayPopupItem { Kind = "action", IconKind = "log", Label = "运行日志", OnClick = log },
                 new TrayPopupItem { Kind = "action", IconKind = "exit", Label = attached ? "断开并退出" : "退出", IsDanger = true, OnClick = exit }

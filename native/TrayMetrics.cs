@@ -69,7 +69,7 @@ namespace DshWebDesk
         private readonly System.Windows.Forms.Timer _metricsTimer = new System.Windows.Forms.Timer();
         private MemorySample _memory;
         private int _activeJobs, _waitingRequests;
-        private bool _hasActivity, _partialActivity, _sampling;
+        private bool _hasActivity, _partialActivity, _sampling, _sampleAfterClose;
         private int WaitingCount { get { return Math.Max(_pendingRequests.Count, _waitingRequests); } }
 
         private void StartMetrics()
@@ -84,6 +84,18 @@ namespace DshWebDesk
             _metricsTimer.Enabled = _settings.trayShowMemory || (popupOpen && _settings.trayShowProcesses);
             if (!_metricsTimer.Enabled) _memory = null;
             else if (_isReady && (popupOpen || _memory == null)) SampleMemory();
+        }
+
+        private void FrontendClosed()
+        {
+            if (_isExiting) return;
+            // An in-flight sample still owns the previous list of browser PIDs.
+            // Discard it and coalesce the two close events into one fresh read.
+            _memory = null;
+            RefreshMetrics();
+            if (!_isReady || !_metricsTimer.Enabled) return;
+            if (_sampling) _sampleAfterClose = true;
+            else SampleMemory();
         }
 
         // WebView2 must be queried on the UI thread. Process memory reads run off the UI thread.
@@ -104,18 +116,26 @@ namespace DshWebDesk
                 try
                 {
                     var processes = new List<int>();
-                    if (_mainWindow != null && !_mainWindow.IsDisposed) processes.AddRange(_mainWindow.BrowserPids());
-                    if (_pluginWindow != null && !_pluginWindow.IsDisposed) processes.AddRange(_pluginWindow.BrowserPids());
+                    if (HasMainWindow) processes.AddRange(_mainWindow.BrowserPids());
+                    if (HasPluginWindow) processes.AddRange(_pluginWindow.BrowserPids());
                     browser = processes.ToArray(); // MemorySample de-duplicates shared WebView2 processes.
                 }
                 catch (Exception) { /* The browser can be restarting. */ }
                 var result = await Task.Run(() => MemorySample.Read(host, service, job, browser));
-                if (_isExiting || generation != _dshGeneration || !_metricsTimer.Enabled) return;
+                if (_isExiting || _sampleAfterClose || generation != _dshGeneration || !_metricsTimer.Enabled) return;
                 _memory = result;
                 RefreshMetrics();
             }
             catch (Exception) { if (!_isExiting && _memory != null) _memory.Incomplete = true; }
-            finally { _sampling = false; }
+            finally
+            {
+                _sampling = false;
+                if (_sampleAfterClose)
+                {
+                    _sampleAfterClose = false;
+                    if (_isReady && _metricsTimer.Enabled) SampleMemory();
+                }
+            }
         }
 
         private static int TakeCount(Dictionary<string, object> data, string key)
@@ -185,9 +205,9 @@ namespace DshWebDesk
             if (tip.Length > 63) tip = tip.Substring(0, 63);
             if (_trayIcon.Text != tip) _trayIcon.Text = tip;
             if (_activePopup == null || _activePopup.IsDisposed) return;
-            var state = _mainWindow == null || _mainWindow.IsDisposed
-                ? (_pluginWindow != null && !_pluginWindow.IsDisposed ? "插件设置已打开" : "前端已休眠")
-                : (_mainWindow.Visible ? "窗口已打开" : "窗口已隐藏");
+            var state = HasMainWindow && _mainWindow.Visible ? "窗口已打开" :
+                HasPluginWindow ? "插件设置已打开" : HasMainWindow ? "窗口已隐藏" : "前端已休眠";
+            _activePopup.SetReleaseState(HasFrontend, HasPluginWindow);
             _activePopup.UpdateMetrics(_statusShort, state, _statusDotColor, tasks,
                 WaitingCount, _memory, _bridge != null, _activeTurns, _activeJobs);
         }

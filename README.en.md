@@ -40,9 +40,9 @@ WebDesk inherits previous settings if no new settings exist. It leaves custom ic
 | Action | Result |
 | --- | --- |
 | Double-click the tray or launch WebDesk again | Restore the existing instance |
-| Close the window with **Release the WebView on close** enabled | Release browser processes and retain dsh |
+| Close the main window with **Release the WebView on close** enabled | Release the main WebView and keep visible or minimized settings windows open |
 | Turn that option off | Hide the window and try to suspend the page for a quicker return |
-| Select **休眠界面** | Release the window immediately |
+| Save your edits and select **休眠界面** | Close both the main and settings windows while dsh, tasks and notifications keep running |
 | Select **休眠界面**, then double-click the tray icon | Rebuild the window without restarting tasks |
 | Allow or reject a supported request in a notification | Wait for a matching acknowledgment. Check the conversation if the result is uncertain |
 | Select **退出** or **断开并退出** | Stop only a backend started by WebDesk. A terminal-owned service stays online |
@@ -54,6 +54,8 @@ The first main window uses a **16∶9** frame, up to 1280 × 720 at 100% scale. 
 Under **Settings → DSH WebDesk → Tray visibility**, choose service status, task counts, pending count, task and approval list, total memory, per-process memory and the plugins menu independently. All seven are visible by default. The tooltip follows the visibility settings. Hiding tasks leaves notifications and shutdown checks active.
 
 The single-column footer always retains release, restart, logs and exit. When a terminal owns the backend the restart action is disabled and exit only disconnects. Double-clicking the tray restores an existing window or creates a new one if it was released.
+
+The browser memory total covers WebView2 processes shared by the main window and standalone settings. **休眠界面** remains available with just a settings window open. Hidden settings windows are released automatically unless minimized. The tray reports **前端已休眠** once both windows have closed. The command `dsh-webdesk release` has the same effect as the tray action.
 
 Use **Tab / Shift + Tab** to move between enabled actions, **Home / End** to jump to the first or last, and **Enter / Space** to activate. Use the arrow keys to expand Plugins and move between a name, switch and gear. **Esc** returns to the parent menu.
 

@@ -184,11 +184,7 @@ namespace DshWebDesk
                 return;
             }
 
-            bool hasWin = _mainWindow != null && !_mainWindow.IsDisposed;
-            var items = WebDeskTrayPopup.CreateMenu(hasWin, _bridge != null,
-                ReleaseMainWindow, RestartDsh, OpenNativeTerminalLog,
-                () => { if (ConfirmInterrupt("退出")) ExitApplication(); });
-            _activePopup = new WebDeskTrayPopup(items, _settings.ResolveDarkMode());
+            _activePopup = new WebDeskTrayPopup(CreateTrayMenu(), _settings.ResolveDarkMode());
             _activePopup.SetDisplay(_settings);
             LoadTrayPlugins();
             _activePopup.SetTasks(_tasks, OpenTask);
@@ -201,6 +197,17 @@ namespace DshWebDesk
                 if (ReferenceEquals(_activePopup, s)) _activePopup = null;
             };
             _activePopup.ShowNearCursor();
+        }
+
+        private bool HasMainWindow { get { return _mainWindow != null && !_mainWindow.IsDisposed; } }
+        private bool HasPluginWindow { get { return _pluginWindow != null && !_pluginWindow.IsDisposed; } }
+        private bool HasFrontend { get { return HasMainWindow || HasPluginWindow; } }
+
+        private List<TrayPopupItem> CreateTrayMenu()
+        {
+            return WebDeskTrayPopup.CreateMenu(HasFrontend, _bridge != null,
+                ReleaseFrontend, RestartDsh, OpenNativeTerminalLog,
+                () => { if (ConfirmInterrupt("退出")) ExitApplication(); });
         }
 
         private static string GenerateIpcSecret()
@@ -222,7 +229,7 @@ namespace DshWebDesk
                     int idx = WaitHandle.WaitAny(handles);
                     if (idx == 0 && !_isExiting) RunOnUi(ShowOrRestoreMainWindow);
                     else if (idx == 1) { RunOnUi(ExitApplication); break; }
-                    else if (idx == 2 && !_isExiting) RunOnUi(ReleaseMainWindow);
+                    else if (idx == 2 && !_isExiting) RunOnUi(ReleaseFrontend);
                 }
             }) { IsBackground = true };
             _signalThread.Start();
@@ -342,7 +349,7 @@ namespace DshWebDesk
                         RunForService(generation, () =>
                         {
                             if (cmd.action == "show-log") OpenNativeTerminalLog();
-                            else if (cmd.action == "release-window") ReleaseMainWindow();
+                            else if (cmd.action == "release-window") ReleaseFrontend();
                             else if (cmd.action == "restart-dsh") RestartDsh();
                         });
                     }
@@ -852,7 +859,7 @@ namespace DshWebDesk
 
         private void ShowOrRestoreMainWindow()
         {
-            if (_mainWindow == null || _mainWindow.IsDisposed)
+            if (!HasMainWindow)
             {
                 var window = new MainWebWindow(
                     _appIcon, _appIconPath, TryLoadImageUnlocked(_appPngPath), _webViewDataDir,
@@ -871,8 +878,13 @@ namespace DshWebDesk
                 };
                 window.FormClosed += (s, e) =>
                 {
-                    if (ReferenceEquals(_mainWindow, window)) _mainWindow = null;
-                    if (!_isExiting) WriteLog("[INFO] 已关闭前端窗口，dsh 后台服务继续运行。");
+                    if (!ReferenceEquals(_mainWindow, window)) return;
+                    _mainWindow = null;
+                    if (_isExiting) return;
+                    // An independent editor can still hold unsaved work.
+                    if (HasPluginWindow) _pluginWindow.CloseIfHiddenSettings();
+                    FrontendClosed();
+                    WriteLog("[INFO] 已关闭主窗口，dsh 后台服务继续运行。");
                 };
             }
 
@@ -882,7 +894,15 @@ namespace DshWebDesk
 
         private void ReleaseMainWindow()
         {
-            if (_mainWindow != null && !_mainWindow.IsDisposed) _mainWindow.ForceClose();
+            if (HasMainWindow) _mainWindow.ForceClose();
+        }
+
+        // Only explicit hibernation releases both windows. Browser recovery
+        // must be able to replace the main window without closing an editor.
+        private void ReleaseFrontend()
+        {
+            ClosePluginWindow();
+            ReleaseMainWindow();
         }
 
         internal static int FindAvailablePort(string host, int preferredPort)

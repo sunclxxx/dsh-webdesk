@@ -206,10 +206,25 @@ export async function testServices(t, { root, home, exe, cli, measure }) {
       assert.equal(activity, "101", name + " must load, unload and load again");
     }
     t.diagnostic("Both tray bundle switches unloaded and restored DSH bundles without opening a WebView");
+    const waitForProbe = async marker => {
+      await until(() => {
+        const probe = log().slice(previous);
+        const failure = probe.match(/\[PROBE\] frontend failed (.+)/);
+        if (failure) assert.fail(failure[1]);
+        return probe.includes("[PROBE] " + marker);
+      }, "Missing frontend probe: " + marker);
+    };
+    await waitForProbe("ready for release signal");
+    assert.ok(log().slice(previous).includes("[PROBE] hidden editor released"));
+    const released = log().slice(previous).match(/\[PROBE\] (settings-only release OK .+ -> 0 MiB)/);
+    assert.ok(released);
+    t.diagnostic(released[1]);
     signal("--no-open");
     signal("--release");
+    await waitForProbe("frontend released");
     assert.deepEqual(pids(), [server.pid, owned]);
     assert.ok(alive(owned));
+    t.diagnostic("Verified hidden settings cleanup, visible editor retention, settings-only tray release and full CLI release with all WebView2 PIDs gone");
     // This PID was recorded by our own disposable profile. Exercise unexpected exit.
     const offset = log().length;
     process.kill(owned);

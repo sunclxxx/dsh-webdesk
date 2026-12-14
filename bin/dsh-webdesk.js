@@ -30,7 +30,7 @@ Usage:
   dsh-webdesk install-shortcuts  Create Start Menu & Windows Startup shortcuts
   dsh-webdesk remove-shortcuts   Remove Start Menu, Startup, and Desktop shortcuts
   dsh-webdesk status             Print runtime, shortcut, and settings status
-  dsh-webdesk release            Release the window and keep dsh running
+  dsh-webdesk release            Close the main and settings windows, keeping dsh running
   dsh-webdesk stop               Stop the tray and only the service it started
 
 Options:
