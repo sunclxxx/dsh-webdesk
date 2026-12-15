@@ -23,8 +23,9 @@ namespace DshWebDesk
                     _activePopup = popup;
                     LoadTrayPlugins();
                     var entry = items.Single(i => i.IconKind == "plugins");
-                    if (items.Any(i => i.Plugin != null) || _pluginRows.Values.Any(r => r.Busy || r.Enabled.HasValue) ||
-                        popup.Width != 242 || popup.Height != 259)
+                    if (popup.Width != 216 || popup.Height != 259)
+                        throw new Exception("unexpected idle tray size " + popup.Size);
+                    if (items.Any(i => i.Plugin != null) || _pluginRows.Values.Any(r => r.Busy || r.Enabled.HasValue))
                         throw new Exception("plugin controls loaded before expansion");
                     var move = typeof(WebDeskTrayPopup).GetMethod("OnMouseMove",
                         System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);

@@ -10,7 +10,7 @@ DSH WebDesk brings the DeepSeek Harness Web UI into a dedicated Windows desktop 
 
 Use Windows 10 or 11 x64, the WebView2 Runtime, the 64-bit .NET Framework compiler and a global installation of `@deepseek-ai/dsh`. WebDesk requires Node.js 20 or later. Your Node.js version must also satisfy DSH's requirements. For example, DSH 0.3.0-rc.2 requires `^24.22.3 || >=26.13.1`. The first build verifies the WebView2 SDK files and downloads a pinned version from NuGet if needed.
 
-WebDesk 2.6.0 was tested with DSH 0.3.0-rc.2 and 0.2.2-rc.5. Save your work, let tasks finish and exit the tray before upgrading. Restart the backend and tray to load the update. Pins, window sizes and notification preferences are preserved.
+WebDesk 2.6.1 was tested with DSH 0.3.0-rc.2. DSH 0.2.2-rc.5 was last tested with WebDesk 2.6.0. Save your work, let tasks finish and exit the tray before upgrading. Restart the backend and tray to load the update. Pins, window sizes and notification preferences are preserved.
 
 The [GitHub repository](https://github.com/sunclxxx/dsh-webdesk), package and CLI use the name `dsh-webdesk`.
 
@@ -54,6 +54,8 @@ WebDesk inherits previous settings if no new settings exist. It leaves custom ic
 The first main window uses a **16∶9** frame, up to 1280 × 720 at 100% scale. Resize it freely. The main and standalone settings windows remember their own size, position and maximized state. A smaller work area temporarily constrains the window while preserving the preferred rectangle.
 
 Under **Settings → DSH WebDesk → Tray visibility**, choose service status, task counts, pending count, task and approval list, total memory, per-process memory and the plugins menu independently. All seven are visible by default. The tooltip follows the visibility settings. Hiding tasks leaves notifications and shutdown checks active.
+
+At 100% scaling the tray menu is 216 pixels wide. The plugins submenu uses the longest pinned name to set its width between 176 and 216 pixels. Switches and gears stay aligned across pages. Longer names end in an ellipsis.
 
 The single-column footer always retains release, restart, logs and exit. When a terminal owns the backend the restart action is disabled and exit only disconnects. Double-clicking the tray restores an existing window or creates a new one if it was released.
 

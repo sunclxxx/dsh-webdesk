@@ -53,6 +53,9 @@ namespace DshWebDesk
     {
         private const int CS_DROPSHADOW = 0x00020000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int MenuWidth = 216, MinPluginWidth = 176;
+        private const int PaddingX = 10, IconWidth = 15, IconGap = 7;
+        private const int SwitchWidth = 46, GearWidth = 34;
 
         private readonly List<TrayPopupItem> _items;
         private readonly NeutralPalette _pal;
@@ -66,6 +69,7 @@ namespace DshWebDesk
         }
         private readonly WebDeskTrayPopup _parentMenu;
         private readonly List<TrayPluginRow> _pluginRows = new List<TrayPluginRow>();
+        private int _pluginWidth;
         private Action<TrayPluginRow> _toggle;
         private Action _readPlugins;
         private ToolTip _switchTip;
@@ -136,6 +140,8 @@ namespace DshWebDesk
         }
 
         private int S(int px) { return NativeUi.Scale(px, _dpi); }
+        private int TextStartX { get { return S(PaddingX) + S(IconWidth) + S(IconGap); } }
+        private Font CreateItemFont() { return new Font(NativeUi.UiFontName, 11.67f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel); }
 
         protected override CreateParams CreateParams
         {
@@ -236,12 +242,34 @@ namespace DshWebDesk
             if (index < 0) return;
             if (_pluginRows.Count > 0 || manage != null)
             {
+                _pluginWidth = MeasurePluginWidth();
                 _pluginEntry = new TrayPopupItem { Kind = "action", Label = "插件", IconKind = "plugins",
                     KeepOpen = true, OnClick = () => OpenPlugins(true) };
                 _items.Insert(index, _pluginEntry);
                 _items.Insert(index + 1, new TrayPopupItem { Kind = "pluginRule" });
             }
             UpdatePlacement(bottom);
+        }
+
+        // Measure all pages once so pagination never moves the switch or gear.
+        private int MeasurePluginWidth()
+        {
+            int width = S(MinPluginWidth), limit = S(MenuWidth);
+            if (_pluginRows.Count == 0) return width;
+            int fixedWidth = TextStartX + S(PaddingX) + S(SwitchWidth) + S(GearWidth) + S(2);
+            using (var g = Graphics.FromHwnd(IntPtr.Zero))
+            using (var font = CreateItemFont())
+            using (var format = StringFormat.GenericTypographic)
+            {
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                foreach (var row in _pluginRows)
+                {
+                    int label = (int)Math.Ceiling(g.MeasureString(row.Name, font, PointF.Empty, format).Width);
+                    width = Math.Max(width, fixedWidth + label);
+                    if (width >= limit) return limit;
+                }
+            }
+            return width;
         }
 
         // Delay opening when passing over the row and allow diagonal travel to the flyout.
@@ -356,7 +384,7 @@ namespace DshWebDesk
         {
             if (_pluginEntry == null) return;
             int gap = S(2), left = Left - work.Left, right = work.Right - Right;
-            _opensLeft = right < S(PluginWidth) + gap && left > right;
+            _opensLeft = right < _pluginWidth + gap && left > right;
             if (PluginMenu == null) return;
             int x = _opensLeft ? Left - gap - PluginMenu.Width : Right + gap;
             int y = Top + _pluginEntry.Bounds.Top + (_pluginEntry.Bounds.Height - PluginMenu.Height) / 2;
@@ -375,7 +403,6 @@ namespace DshWebDesk
             base.Dispose(disposing);
         }
 
-        private const int PluginWidth = 216;
         private const int PageSize = 4;
         private int _taskPage;
 
@@ -429,12 +456,12 @@ namespace DshWebDesk
 
         private void ComputeLayout()
         {
-            int width = S(_parentMenu == null ? 242 : PluginWidth), y = S(4);
+            int width = _parentMenu == null ? S(MenuWidth) : _parentMenu._pluginWidth, y = S(4);
             foreach (var item in _items)
             {
                 if (item.Plugin != null)
                 {
-                    int gear = width - S(34), split = gear - S(46);
+                    int gear = width - S(GearWidth), split = gear - S(SwitchWidth);
                     int h = S(29);
                     item.Bounds = new Rectangle(item.Gear ? gear : item.Switch ? split : 0, y,
                         item.Gear ? width - gear : item.Switch ? gear - split : split, h);
@@ -451,21 +478,27 @@ namespace DshWebDesk
             ClientSize = new Size(width, y + S(4));
         }
 
+        internal Point LocationNearCursor(Point pt, Rectangle screen)
+        {
+            int margin = S(8);
+
+            // Bias the menu left of the tray icon, leaving room for the flyout on the right.
+            int x = pt.X - Width * 3 / 5;
+            int y = pt.Y - Height - margin;
+
+            if (x + Width > screen.Right - margin) x = screen.Right - Width - margin;
+            if (x < screen.Left + margin) x = screen.Left + margin;
+            if (y < screen.Top + margin) y = pt.Y + margin;
+            if (y + Height > screen.Bottom - margin) y = screen.Bottom - Height - margin;
+
+            return new Point(x, y);
+        }
+
         public void ShowNearCursor()
         {
             var pt = Cursor.Position;
             var screen = Screen.FromPoint(pt).WorkingArea;
-            int margin = S(8);
-
-            int x = pt.X - Width / 2;
-            int y = pt.Y - Height - S(8);
-
-            if (x + Width > screen.Right - margin) x = screen.Right - Width - margin;
-            if (x < screen.Left + margin) x = screen.Left + margin;
-            if (y < screen.Top + margin) y = pt.Y + S(8);
-            if (y + Height > screen.Bottom - margin) y = screen.Bottom - Height - margin;
-
-            Location = new Point(x, y);
+            Location = LocationNearCursor(pt, screen);
             PositionPlugins(screen);
             Show();
             Activate();
@@ -705,14 +738,12 @@ namespace DshWebDesk
                 g.FillRectangle(bg, 0, 0, ClientSize.Width, ClientSize.Height);
             }
 
-            int padX = S(11);
-            int iconBox = S(15);
-            int iconGap = S(7);
-            int textStartX = padX + iconBox + iconGap;
-            float iconCenterX = padX + iconBox / 2f;
+            int padX = S(PaddingX);
+            int textStartX = TextStartX;
+            float iconCenterX = padX + S(IconWidth) / 2f;
 
             using (var headerFont = new Font(NativeUi.UiFontName, 10.67f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var itemFont = new Font(NativeUi.UiFontName, 11.67f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var itemFont = CreateItemFont())
             using (var secFont = new Font(NativeUi.UiFontName, 10.67f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel))
             {
                 for (int i = 0; i < _items.Count; i++)
@@ -725,7 +756,7 @@ namespace DshWebDesk
                         int sy = r.Y + r.Height / 2;
                         using (var pen = new Pen(_pal.Separator, 1f))
                         {
-                            g.DrawLine(pen, S(10), sy, ClientSize.Width - S(10), sy);
+                            g.DrawLine(pen, padX, sy, ClientSize.Width - padX, sy);
                         }
                         continue;
                     }
@@ -734,26 +765,30 @@ namespace DshWebDesk
                     {
                         var captions = new[] { "运行任务", "待处理", "私有内存" };
                         int w = r.Width - 2 * padX;
+                        // Align the last summary column with the right-hand process readings.
+                        int split = w / 2 + S(4);
                         using (var valueFont = new Font(NativeUi.UiFontName, 14f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel))
                         {
+                            int x = padX;
                             for (int column = 0; column < _columns.Length; column++)
                             {
                                 int k = _columns[column];
-                                int cell = _columns.Length == 3 ? S(61) : w / _columns.Length;
-                                int x = padX + column * cell;
-                                int width = column == _columns.Length - 1 ? w - column * cell : cell;
+                                int right = column == _columns.Length - 1 ? r.Right - padX :
+                                    padX + (_columns.Length == 3 && column == 0 ? S(55) : split);
+                                int width = right - x;
                                 NativeUi.DrawTextClean(g, captions[k], secFont, new RectangleF(x, r.Y, width, S(15)),
                                     _pal.TextSecondary, StringAlignment.Near, StringAlignment.Center, true);
                                 var tint = k == 1 && _readings[k] != "0" ? (_pal.Dark ? Color.FromArgb(255, 190, 96) : Color.FromArgb(171, 92, 8)) : _pal.TextPrimary;
                                 NativeUi.DrawTextClean(g, _readings[k], valueFont, new RectangleF(x, r.Y + S(15), width, S(19)),
                                     tint, StringAlignment.Near, StringAlignment.Center, true);
+                                x = right;
                             }
                         }
                         if (_summaryHeight == 50) NativeUi.DrawTextClean(g, _taskSummary, secFont, new RectangleF(padX, r.Y + S(34), w, S(15)),
                             _pal.TextMuted, StringAlignment.Near, StringAlignment.Center, true);
                         if (_showProcesses) for (int k = 0; k < 4; k++)
                         {
-                            var area = new RectangleF(padX + k % 2 * (w / 2 + S(3)), r.Y + S(_summaryHeight + 16 * (k / 2)), w / 2, S(16));
+                            var area = new RectangleF(padX + k % 2 * split, r.Y + S(_summaryHeight + 16 * (k / 2)), w - split, S(16));
                             NativeUi.DrawTextClean(g, _details[k], secFont, area, _pal.TextSecondary,
                                 StringAlignment.Near, StringAlignment.Center, true);
                         }

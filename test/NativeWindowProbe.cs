@@ -202,7 +202,7 @@ namespace DshWebDesk
                 { "trayPlugins", new object[] {
                     new Dictionary<string, object> { { "page", "section:fixture-b" }, { "label", "Tool B" }, { "field", "active" } },
                     new Dictionary<string, object> { { "page", "section:fixture-b" } }, "other",
-                    new Dictionary<string, object> { { "page", "form:fixture-a" }, { "label", "Tool A" }, { "field", "visible" } }
+                    new Dictionary<string, object> { { "page", "form:fixture-a" }, { "label", "示例工具" }, { "field", "visible" } }
                 } }
             });
             Check(config.TrayPageLabels["section:fixture-b"] == "Tool B", "Page metadata lost");
@@ -213,7 +213,13 @@ namespace DshWebDesk
                 using (var popup = new WebDeskTrayPopup(items, false, scale))
                 {
                     var rows = config.trayPlugins.Select(id => new TrayPluginRow(id, config.TrayPageLabels[id]) { Enabled = true }).ToArray();
+                    Func<int, int> px = n => NativeUi.Scale(n, scale);
+                    Check(popup.Width == px(216), "Unexpected compact menu width");
                     int emptyHeight = popup.Height;
+                    popup.SetPlugins(new[] { new TrayPluginRow("tab:medium", "示例工具设置") }, r => {}, id => {});
+                    popup.OpenPlugins(false);
+                    Check(popup.PluginMenu.Width > px(176) && popup.PluginMenu.Width < popup.Width,
+                        "Flyout did not fit a medium label");
                     string changed = "", opened = "";
                     int reads = 0;
                     popup.SetPlugins(rows.Take(1), row => {}, id => {});
@@ -249,13 +255,23 @@ namespace DshWebDesk
                     await Until(() => popup.PluginMenu != null, "Hover failed to open plugin menu");
                     var menu = popup.PluginMenu;
                     Check(reads == 1 && menu.Items.Count() == 6 && popup.Height == idleHeight, "Bad plugin menu layout");
+                    Check(menu.Width == px(176) && menu.Items.All(i => i.Bounds.Height == px(29) &&
+                        (!i.Switch || i.Bounds.Width == px(46)) && (!i.Gear || i.Bounds.Width == px(34))),
+                        "Short names left a gap or shrank the controls");
                     var screen = new System.Drawing.Rectangle(-1920, -100, 1920, 1080);
-                    popup.Location = new System.Drawing.Point(screen.Right - popup.Width - 5, screen.Bottom - popup.Height);
+                    var cursor = new System.Drawing.Point(screen.Left + screen.Width / 2, screen.Bottom);
+                    popup.Location = popup.LocationNearCursor(cursor, screen);
+                    Check(cursor.X - popup.Left > popup.Right - cursor.X && popup.Right > cursor.X && popup.Bottom == cursor.Y - px(8),
+                        "Compact menu shifted right or lost the tray anchor");
+                    popup.Location = popup.LocationNearCursor(new System.Drawing.Point(screen.Right, screen.Bottom), screen);
                     popup.PositionPlugins(screen);
-                    Check(menu.Right <= popup.Left && screen.Contains(menu.Bounds), "Clipped left flyout");
-                    popup.Left = screen.Left + 5;
+                    Check(popup.Right == screen.Right - px(8) && menu.Right <= popup.Left && screen.Contains(menu.Bounds), "Clipped left flyout");
+                    popup.Left = screen.Right - popup.Width - menu.Width - px(2);
                     popup.PositionPlugins(screen);
-                    Check(menu.Left >= popup.Right && screen.Contains(menu.Bounds), "Clipped right flyout");
+                    Check(menu.Right == screen.Right && menu.Left == popup.Right + px(2), "Ignored compact flyout width");
+                    popup.Location = popup.LocationNearCursor(new System.Drawing.Point(screen.Left, screen.Bottom), screen);
+                    popup.PositionPlugins(screen);
+                    Check(popup.Left == screen.Left + px(8) && menu.Left >= popup.Right && screen.Contains(menu.Bounds), "Clipped right flyout");
                     if (scale == 1f)
                     {
                         // Cross a different menu row on the diagonal, then enter the flyout.
@@ -317,14 +333,19 @@ namespace DshWebDesk
                 WebDeskTrayPopup.CreateMenu(true, false, null, null, null, null), true, 1f))
             {
                 string opened = "";
-                popup.SetPlugins(many, row => { throw new Exception("Unexpected switch"); }, id => opened = id);
+                string longLabel = new string('W', 64);
+                var mixed = many.Take(8).Concat(new[] { new TrayPluginRow("tab:9", longLabel) });
+                popup.SetPlugins(mixed, row => { throw new Exception("Unexpected switch"); }, id => opened = id);
                 popup.OpenPlugins(true);
                 var menu = popup.PluginMenu;
                 var next = menu.Items.Single(item => item.Plugin == null);
                 Check(next.KeepOpen && menu.Items.Count(i => i.Gear) == 8, "Missing plugin pagination");
+                int initialSwitch = menu.Items.First(item => item.Switch).Bounds.Left;
+                Check(menu.Width == 216, "Longest pinned label should use the maximum width on all pages");
                 next.OnClick();
                 var page = menu.Items.Single(item => item.Plugin != null && !item.Gear && !item.Switch);
-                Check(page.CanClick && !menu.Items.Single(item => item.Switch).CanClick && !page.KeepOpen && page.Label == "Plugin 9", "Invalid page row");
+                Check(page.Bounds.Right == initialSwitch && menu.Width == 216, "Controls shifted when paging");
+                Check(page.CanClick && !menu.Items.Single(item => item.Switch).CanClick && !page.KeepOpen && page.Label == longLabel, "Invalid page row");
                 page.OnClick();
                 Check(opened == "tab:9", "Page row did not open the plugin");
                 opened = "";
